@@ -1,0 +1,33 @@
+#!/bin/bash
+# certctl: lego deploy hook. Copies a new certificate into the outbox, which the
+# Proxmox host watches. `deploy-hook --resync` copies every known certificate again.
+set -euo pipefail
+OUTBOX=/srv/outbox
+STATE=/var/lib/certctl-hook
+
+copy_one() {
+  local name=$1 crt=$2 key=$3 dir
+  [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "refusing unexpected certificate name: $name" >&2; return 1; }
+  [[ -s $crt && -s $key ]] || { echo "$name: certificate or key file missing" >&2; return 1; }
+  dir=$OUTBOX/$name
+  install -d -m 0700 "$dir"
+  # Key first, certificate last: the host keys on the certificate changing.
+  install -m 0600 "$key" "$dir/.privkey.pem.new"
+  install -m 0600 "$crt" "$dir/.fullchain.pem.new"
+  mv -f "$dir/.privkey.pem.new" "$dir/privkey.pem"
+  mv -f "$dir/.fullchain.pem.new" "$dir/fullchain.pem"
+  install -d -m 0700 "$STATE"
+  printf '%s\n%s\n' "$crt" "$key" >"$STATE/$name"
+  echo "outbox: $name updated"
+}
+
+if [[ ${1:-} == --resync ]]; then
+  shopt -s nullglob
+  for f in "$STATE"/*; do
+    { read -r crt; read -r key; } <"$f"
+    copy_one "${f##*/}" "$crt" "$key" || true
+  done
+else
+  copy_one "${LEGO_HOOK_CERT_NAME:?}" "${LEGO_HOOK_CERT_PATH:?}" "${LEGO_HOOK_CERT_KEY_PATH:?}"
+fi
+date +%s >"$OUTBOX/.updated"

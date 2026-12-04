@@ -1,0 +1,1056 @@
+#!/usr/bin/env bash
+# certctl: per-host Let's Encrypt certificates for Proxmox VE, using lego v5
+# in a small unprivileged LXC and a deSEC challenge zone.
+#
+#   cert CT (lego + deSEC token)  --writes-->  outbox (bind mount)  --read by-->  PVE host
+#   PVE host checks each cert, then installs it into itself (pvenode) or a container (pct push).
+#
+# Installed on the Proxmox host by ct/certs.sh (community-scripts style), which
+# builds the cert CT and then runs:  certctl adopt <ctid>
+# Afterwards manage everything with:  certctl help
+#
+# The deSEC token is typed inside the container during its install and never
+# touches the host.
+
+set -Eeuo pipefail
+
+VERSION="0.2.0"
+
+# ---------------------------------------------------------------------------
+# Fixed paths and constants
+# ---------------------------------------------------------------------------
+CONF_DIR=/etc/certctl
+CONF="$CONF_DIR/certctl.conf"
+CERTS="$CONF_DIR/certs.conf"
+STATE_DIR=/var/lib/certctl
+OUTBOX="$STATE_DIR/outbox"
+LOG=/var/log/certctl.log
+SELF=/usr/local/sbin/certctl
+LOCK=/run/lock/certctl.lock
+UNIT_DIR=/etc/systemd/system
+
+CT_LEGO_DIR=/etc/lego                 # .lego.yml + desec.env (0600)
+CT_LIB=/usr/local/lib/certctl         # scripts inside the cert CT
+CT_OUTBOX=/srv/outbox                 # bind mount of $OUTBOX
+CT_STORAGE=/var/lib/lego              # lego data, one subfolder per ACME environment
+
+UID_OFFSET=100000                     # root inside an unprivileged CT = 100000 on the host
+LEGO_MAJOR=5                          # config-file format below is lego v5
+LE_PROD=https://acme-v02.api.letsencrypt.org/directory
+LE_STAGING=https://acme-staging-v02.api.letsencrypt.org/directory
+WARN_DAYS=10                          # alert when an outbox cert has fewer days left
+
+# Values from $CONF (defaults, overwritten by load_conf)
+CTID=""
+BASE_DOMAIN=""
+CHALLENGE_ZONE=""
+ACME_EMAIL=""
+ACME_ENV="staging"
+NOTIFY_URL=""
+REPO_URL=""                           # raw URL of your scripts repo (for self-update)
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+if [[ -t 1 ]]; then
+  C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[36m' C_D=$'\e[2m' C_BOLD=$'\e[1m' C_0=$'\e[0m'
+else
+  C_R="" C_G="" C_Y="" C_B="" C_D="" C_BOLD="" C_0=""
+fi
+
+msg_info() { printf ' %s•%s %s\n' "$C_B" "$C_0" "$*"; }
+msg_ok()   { printf ' %s✓%s %s\n' "$C_G" "$C_0" "$*"; }
+msg_warn() { printf ' %s!%s %s\n' "$C_Y" "$C_0" "$*" >&2; }
+msg_err()  { printf ' %s✗%s %s\n' "$C_R" "$C_0" "$*" >&2; }
+die()      { msg_err "$*"; exit 1; }
+header()   { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_0"; }
+
+log_start() {
+  mkdir -p "$(dirname "$LOG")"
+  printf '\n=== %s certctl %s %s ===\n' "$(date -Is)" "$VERSION" "$*" >>"$LOG"
+}
+
+# run_step "description" command [args...]
+# Output goes to $LOG; on failure the end of the log is shown and we stop.
+run_step() {
+  local desc=$1 rc=0
+  shift
+  printf ' %s…%s %s' "$C_D" "$C_0" "$desc"
+  "$@" >>"$LOG" 2>&1 || rc=$?
+  if ((rc == 0)); then
+    printf '\r %s✓%s %s\n' "$C_G" "$C_0" "$desc"
+  else
+    printf '\r %s✗%s %s\n' "$C_R" "$C_0" "$desc"
+    msg_err "Step failed (exit $rc). Last lines of $LOG:"
+    tail -n 25 "$LOG" | sed 's/^/      /' >&2
+    exit "$rc"
+  fi
+}
+
+on_err() {
+  local rc=$? line=$1 cmd=$2
+  msg_err "Unexpected failure (exit $rc) at line $line: $cmd"
+  msg_err "Details may be in $LOG"
+}
+trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
+
+notify() {
+  [[ -n $NOTIFY_URL ]] || return 0
+  curl -fsS -m 10 -H "Title: certctl on $(hostname -s)" -d "$*" "$NOTIFY_URL" >/dev/null 2>&1 ||
+    msg_warn "Could not send notification to $NOTIFY_URL"
+}
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+ask() {   # ask "Question" "default" -> prints answer
+  local prompt=$1 default=${2:-} reply
+  if [[ -n $default ]]; then
+    read -r -p "   $prompt [$default]: " reply || reply=""   # no terminal: take the default
+  else
+    read -r -p "   $prompt: " reply || reply=""
+  fi
+  printf '%s' "${reply:-$default}"
+}
+
+ask_yn() {   # ask_yn "Question" y|n -> returns 0 for yes
+  local prompt=$1 default=$2 reply hint="[y/N]"
+  [[ $default == y ]] && hint="[Y/n]"
+  read -r -p "   $prompt $hint: " reply || reply=""   # no terminal: take the default
+  reply=${reply:-$default}
+  [[ ${reply,,} == y || ${reply,,} == yes ]]
+}
+
+ask_secret() {
+  local prompt=$1 reply
+  read -r -s -p "   $prompt: " reply || reply=""
+  printf '\n' >&2
+  printf '%s' "$reply"
+}
+
+# ---------------------------------------------------------------------------
+# Validation helpers
+# ---------------------------------------------------------------------------
+valid_name()   { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]]; }
+valid_domain() { [[ $1 =~ ^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; }
+valid_ctid()   { [[ $1 =~ ^[1-9][0-9]{2,8}$ ]]; }
+valid_ipcidr() {
+  [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] || return 1
+  local i
+  for i in 1 2 3 4; do ((BASH_REMATCH[i] <= 255)) || return 1; done
+  ((BASH_REMATCH[5] >= 8 && BASH_REMATCH[5] <= 32))
+}
+valid_ip() { valid_ipcidr "$1/32"; }
+
+need_root() { [[ $EUID -eq 0 ]] || die "Run this as root on the Proxmox host."; }
+need_pve()  { command -v pct >/dev/null && command -v pvenode >/dev/null || die "This doesn't look like a Proxmox VE host (pct/pvenode not found)."; }
+
+ctid_taken() { [[ -e /etc/pve/lxc/$1.conf || -e /etc/pve/qemu-server/$1.conf ]]; }
+ct_exists()  { [[ -e /etc/pve/lxc/$1.conf ]]; }
+ct_running() { [[ $(pct status "$1" 2>/dev/null) == "status: running" ]]; }
+
+# ---------------------------------------------------------------------------
+# Configuration files on the host
+# ---------------------------------------------------------------------------
+load_conf() {
+  [[ -r $CONF ]] || die "Not installed yet (no $CONF). Run: certctl install"
+  # shellcheck source=/dev/null
+  source "$CONF"
+  [[ -n $CTID && -n $BASE_DOMAIN && -n $CHALLENGE_ZONE ]] || die "$CONF is incomplete."
+  [[ $ACME_ENV == staging || $ACME_ENV == production ]] || die "ACME_ENV in $CONF must be staging or production."
+}
+
+write_conf() {
+  install -d -m 0700 "$CONF_DIR"
+  local tmp
+  tmp=$(mktemp "$CONF_DIR/.certctl.conf.XXXXXX")
+  {
+    printf '# certctl host configuration. Edit with care; see: certctl help\n'
+    printf 'CTID=%q\n' "$CTID"
+    printf 'BASE_DOMAIN=%q\n' "$BASE_DOMAIN"
+    printf 'CHALLENGE_ZONE=%q\n' "$CHALLENGE_ZONE"
+    printf 'ACME_EMAIL=%q\n' "$ACME_EMAIL"
+    printf 'ACME_ENV=%q\n' "$ACME_ENV"
+    printf 'NOTIFY_URL=%q\n' "$NOTIFY_URL"
+    printf 'REPO_URL=%q\n' "$REPO_URL"
+  } >"$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$CONF"
+}
+
+# certs.conf: one certificate per line   name|domain[,domain...]|target
+C_NAME=() C_DOMAINS=() C_TARGET=()
+load_certs() {
+  C_NAME=() C_DOMAINS=() C_TARGET=()
+  [[ -r $CERTS ]] || return 0
+  local line name domains target
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -z ${line//[[:space:]]/} || $line == \#* ]] && continue
+    IFS='|' read -r name domains target <<<"$line"
+    C_NAME+=("$name") C_DOMAINS+=("$domains") C_TARGET+=("$target")
+  done <"$CERTS"
+}
+
+cert_index() {   # cert_index NAME -> prints index, fails if absent
+  local i
+  for i in "${!C_NAME[@]}"; do
+    [[ ${C_NAME[i]} == "$1" ]] && { printf '%s' "$i"; return 0; }
+  done
+  return 1
+}
+
+write_certs() {
+  install -d -m 0700 "$CONF_DIR"
+  local tmp i
+  tmp=$(mktemp "$CONF_DIR/.certs.conf.XXXXXX")
+  {
+    printf '# name|domain[,domain...]|target    (manage with: certctl add / certctl remove)\n'
+    printf '# targets: host | caddy:<ctid> | pbs:<ctid> | cockpit:<ctid> | custom:<ctid>:<cert>:<key>:<group>[,<group>]:<reload command>\n'
+    for i in "${!C_NAME[@]}"; do
+      printf '%s|%s|%s\n' "${C_NAME[i]}" "${C_DOMAINS[i]}" "${C_TARGET[i]}"
+    done
+  } >"$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$CERTS"
+}
+
+# ---------------------------------------------------------------------------
+# Targets: where a certificate gets installed
+# ---------------------------------------------------------------------------
+T_KIND="" T_CT="" T_CERT="" T_KEY="" T_GROUPS="" T_RELOAD=""
+parse_target() {   # parse_target NAME TARGET -> sets T_* or fails
+  local name=$1 target=$2 kind rest
+  T_KIND="" T_CT="" T_CERT="" T_KEY="" T_GROUPS="" T_RELOAD=""
+  kind=${target%%:*}
+  rest=${target#*:}
+  case $kind in
+    host)
+      [[ $target == host ]] || return 1
+      T_KIND=host
+      T_CERT=/etc/pve/local/pveproxy-ssl.pem
+      T_KEY=/etc/pve/local/pveproxy-ssl.key
+      ;;
+    caddy)
+      T_KIND=ct T_CT=$rest
+      T_CERT=/etc/caddy/certs/$name.crt T_KEY=/etc/caddy/certs/$name.key
+      T_GROUPS=caddy T_RELOAD="systemctl reload caddy"
+      ;;
+    pbs)
+      T_KIND=ct T_CT=$rest
+      T_CERT=/etc/proxmox-backup/proxy.pem T_KEY=/etc/proxmox-backup/proxy.key
+      T_GROUPS=backup T_RELOAD="systemctl reload proxmox-backup-proxy"
+      ;;
+    cockpit)
+      T_KIND=ct T_CT=$rest
+      T_CERT=/etc/cockpit/ws-certs.d/99-certctl.crt T_KEY=/etc/cockpit/ws-certs.d/99-certctl.key
+      T_GROUPS=cockpit-ws,root T_RELOAD="systemctl try-restart cockpit.service"
+      ;;
+    custom)
+      T_KIND=ct
+      IFS=: read -r T_CT T_CERT T_KEY T_GROUPS T_RELOAD <<<"$rest"
+      [[ $T_CERT == /* && $T_KEY == /* && -n $T_GROUPS && -n $T_RELOAD ]] || return 1
+      ;;
+    *) return 1 ;;
+  esac
+  [[ $T_KIND == host ]] || valid_ctid "$T_CT"
+}
+
+describe_target() {
+  parse_target "$1" "$2" || { printf 'INVALID: %s' "$2"; return; }
+  if [[ $T_KIND == host ]]; then
+    printf 'this host (Proxmox GUI)'
+  else
+    printf 'CT %s %s' "$T_CT" "$T_CERT"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# ACME challenge names (Cloudflare CNAME -> deSEC challenge zone)
+# ---------------------------------------------------------------------------
+challenge_label() {   # *.app.example.com -> app ; example.com -> "" ; foreign -> fail
+  local d=${1#\*.}
+  if [[ $d == "$BASE_DOMAIN" ]]; then
+    printf ''
+  elif [[ $d == *".$BASE_DOMAIN" ]]; then
+    printf '%s' "${d%".$BASE_DOMAIN"}"
+  else
+    return 1
+  fi
+}
+
+challenge_pairs() {   # challenge_pairs dom1,dom2 -> "src=dst" lines, deduplicated
+  local domains=$1 d label src dst
+  local -A seen=()
+  local IFS=,
+  for d in $domains; do
+    label=$(challenge_label "$d") || continue
+    if [[ -z $label ]]; then
+      src="_acme-challenge.$BASE_DOMAIN" dst="_acme-challenge.$CHALLENGE_ZONE"
+    else
+      src="_acme-challenge.$label.$BASE_DOMAIN" dst="_acme-challenge.$label.$CHALLENGE_ZONE"
+    fi
+    [[ -n ${seen[$src]:-} ]] && continue
+    seen[$src]=1
+    printf '%s=%s\n' "$src" "$dst"
+  done
+}
+
+print_dns_requirements() {   # print_dns_requirements dom1,dom2
+  local pair src dst
+  printf '   For these names you need (once, by hand):\n'
+  while IFS= read -r pair; do
+    src=${pair%%=*} dst=${pair#*=}
+    printf '     Cloudflare  CNAME  %s%s%s -> %s\n' "$C_BOLD" "$src" "$C_0" "$dst"
+    printf '     deSEC token policy: domain %s, subname %s%s%s, type TXT, write on\n' \
+      "$CHALLENGE_ZONE" "$C_BOLD" "${dst%".$CHALLENGE_ZONE"}" "$C_0"
+  done < <(challenge_pairs "$1")
+}
+
+# ---------------------------------------------------------------------------
+# lego v5 configuration (rendered on the host, pushed into the cert CT)
+# ---------------------------------------------------------------------------
+yaml_quote() { local s=${1//\'/\'\'}; printf "'%s'" "$s"; }
+
+render_lego_yaml() {
+  local i d server
+  [[ $ACME_ENV == production ]] && server=$LE_PROD || server=$LE_STAGING
+  printf '# Generated by certctl on %s. Do not edit here: change it on the host\n' "$(hostname -s)"
+  printf '# with "certctl add/remove/set-env" and it is pushed again.\n'
+  printf 'storage: %s/%s\n\n' "$CT_STORAGE" "$ACME_ENV"
+  printf 'accounts:\n  le:\n'
+  printf '    server: %s\n' "$(yaml_quote "$server")"
+  [[ -n $ACME_EMAIL ]] && printf '    email: %s\n' "$(yaml_quote "$ACME_EMAIL")"
+  printf '    acceptsTermsOfService: true\n\n'
+  printf 'challenges:\n  desec:\n    dns:\n      provider: desec\n'
+  printf '      envFile: %s/desec.env\n\n' "$CT_LEGO_DIR"
+  printf 'hooks:\n  deploy:\n    command: %s/deploy-hook\n\n' "$CT_LIB"
+  printf 'certificates:\n'
+  if ((${#C_NAME[@]} == 0)); then
+    printf '  {}\n'
+    return
+  fi
+  for i in "${!C_NAME[@]}"; do
+    printf '  %s:\n    account: le\n    challenge: desec\n    domains:\n' "${C_NAME[i]}"
+    local IFS=,
+    for d in ${C_DOMAINS[i]}; do
+      printf '      - %s\n' "$(yaml_quote "$d")"
+    done
+    unset IFS
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Pushing files into the cert CT
+# ---------------------------------------------------------------------------
+push_content() {   # push_content CTID DEST PERMS  < content
+  local ct=$1 dest=$2 perms=$3 tmp
+  tmp=$(mktemp -p /run certctl.XXXXXX)
+  cat >"$tmp"
+  if ! pct push "$ct" "$tmp" "$dest" --perms "$perms" </dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  rm -f "$tmp"
+}
+
+push_lego_config() {
+  render_lego_yaml | push_content "$CTID" "$CT_LEGO_DIR/.lego.yml" 0600
+}
+
+push_token() {   # push_token TOKEN
+  local token=$1 tmp
+  tmp=$(mktemp -p /run certctl.XXXXXX)   # /run is RAM; mktemp makes it 0600
+  {
+    printf 'DESEC_TOKEN=%s\n' "$token"
+    printf 'DESEC_PROPAGATION_TIMEOUT=300\n'
+    printf 'DESEC_POLLING_INTERVAL=5\n'
+  } >"$tmp"
+  local rc=0
+  pct push "$CTID" "$tmp" "$CT_LEGO_DIR/desec.env" --perms 0600 </dev/null || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
+read_token() {
+  local token
+  while :; do
+    token=$(ask_secret "deSEC token for $(hostname -s) (input hidden)")
+    [[ -t 0 || -n $token ]] || die "No terminal to read the token from."
+    [[ -n $token ]] || { msg_warn "Empty token."; continue; }
+    [[ $token =~ ^[A-Za-z0-9_.~+/=-]{20,200}$ ]] || { msg_warn "That doesn't look like a deSEC token secret (the 36-character ID shown in the token list is not the secret)."; continue; }
+    printf '%s' "$token"
+    return 0
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Container-side helpers (renew, deploy-hook, preflight) live in the repo under
+# tools/certs/ct/ and are installed by install/certs-install.sh and `update`.
+# ---------------------------------------------------------------------------
+
+# Installs a cert+key pair inside a target CT. POSIX sh, run with pct exec.
+CT_INSTALL_SNIPPET='set -eu
+src_c=$1 src_k=$2 dst_c=$3 dst_k=$4 groups=$5
+grp=""
+old_ifs=$IFS; IFS=,
+for g in $groups; do
+  if getent group "$g" >/dev/null 2>&1; then grp=$g; break; fi
+done
+IFS=$old_ifs
+if [ -z "$grp" ]; then
+  echo "none of the groups [$groups] exist in this container" >&2
+  rm -f "$src_c" "$src_k"; exit 1
+fi
+mkdir -p "$(dirname "$dst_c")" "$(dirname "$dst_k")"
+install -m 0640 -o root -g "$grp" "$src_k" "$dst_k.certctl-new"
+install -m 0644 -o root -g root "$src_c" "$dst_c.certctl-new"
+mv -f "$dst_k.certctl-new" "$dst_k"
+mv -f "$dst_c.certctl-new" "$dst_c"
+rm -f "$src_c" "$src_k"'
+
+# ---------------------------------------------------------------------------
+# Host systemd units
+# ---------------------------------------------------------------------------
+write_host_units() {
+  # Explicit `|| return` on each step: this runs under run_step, where set -e is off.
+  cat >"$UNIT_DIR/certctl-deploy.service" <<EOF || return 1
+[Unit]
+Description=certctl: install renewed certificates from the cert container
+
+[Service]
+Type=oneshot
+ExecStart=$SELF deploy
+EOF
+  cat >"$UNIT_DIR/certctl-deploy.path" <<EOF || return 1
+[Unit]
+Description=certctl: watch the cert container's outbox
+
+[Path]
+PathModified=$OUTBOX/.updated
+Unit=certctl-deploy.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat >"$UNIT_DIR/certctl-deploy.timer" <<EOF || return 1
+[Unit]
+Description=certctl: daily safety-net deploy and expiry check
+
+[Timer]
+OnCalendar=*-*-* 06:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload || return 1
+  systemctl enable --now certctl-deploy.path certctl-deploy.timer
+}
+
+# ---------------------------------------------------------------------------
+# Certificate checks (host side)
+# ---------------------------------------------------------------------------
+cert_fp() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }   # stdin
+
+cert_end_epoch() {   # cert_end_epoch FILE
+  local end
+  end=$(openssl x509 -noout -enddate -in "$1" 2>/dev/null | cut -d= -f2) || return 1
+  date -d "$end" +%s
+}
+
+days_left() {   # days_left FILE
+  local end
+  end=$(cert_end_epoch "$1") || return 1
+  printf '%s' $(((end - $(date +%s)) / 86400))
+}
+
+validate_pair() {   # validate_pair CRT KEY FIRST_DOMAIN -> fails with a reason on stderr
+  local crt=$1 key=$2 first=$3 a b
+  openssl x509 -in "$crt" -noout >/dev/null 2>&1 || { echo "not a valid certificate" >&2; return 1; }
+  openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1 || { echo "certificate has expired" >&2; return 1; }
+  a=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null | sha256sum)
+  b=$(openssl pkey -in "$key" -pubout 2>/dev/null | sha256sum)
+  [[ -n $a && $a == "$b" ]] || { echo "private key does not match the certificate" >&2; return 1; }
+  openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | grep -qF "DNS:$first" ||
+    { echo "certificate does not cover $first" >&2; return 1; }
+}
+
+# ---------------------------------------------------------------------------
+# Deploy: outbox -> host / containers
+# ---------------------------------------------------------------------------
+installed_fp() {   # needs T_* set
+  if [[ $T_KIND == host ]]; then
+    if [[ -r $T_CERT ]]; then cert_fp <"$T_CERT" || true; fi
+  else
+    pct exec "$T_CT" -- cat "$T_CERT" 2>/dev/null </dev/null | cert_fp || true
+  fi
+}
+
+installed_end_epoch() {   # needs T_* set
+  local tmp end=""
+  tmp=$(mktemp -p /run certctl.XXXXXX)
+  if [[ $T_KIND == host ]]; then
+    cat "$T_CERT" >"$tmp" 2>/dev/null || true
+  else
+    pct exec "$T_CT" -- cat "$T_CERT" >"$tmp" 2>/dev/null </dev/null || true
+  fi
+  end=$(cert_end_epoch "$tmp" 2>/dev/null || true)
+  rm -f "$tmp"
+  printf '%s' "$end"
+}
+
+install_into_target() {   # install_into_target CRT KEY   (needs T_* set)
+  local crt=$1 key=$2
+  # Explicit `|| return`: set -e is off inside functions called from `if`/`||`.
+  if [[ $T_KIND == host ]]; then
+    pvenode cert set "$crt" "$key" --force 1 --restart 1 </dev/null || return 1
+  else
+    pct push "$T_CT" "$crt" /root/.certctl-new.crt --perms 0600 </dev/null || return 1
+    pct push "$T_CT" "$key" /root/.certctl-new.key --perms 0600 </dev/null || return 1
+    pct exec "$T_CT" -- sh -c "$CT_INSTALL_SNIPPET" sh \
+      /root/.certctl-new.crt /root/.certctl-new.key "$T_CERT" "$T_KEY" "$T_GROUPS" </dev/null || return 1
+    pct exec "$T_CT" -- sh -c "$T_RELOAD" </dev/null || { echo "reload command failed: $T_RELOAD"; return 1; }
+  fi
+}
+
+deploy_one() {   # deploy_one NAME DOMAINS TARGET FORCE -> 0 ok/up to date, 1 failed
+  local name=$1 domains=$2 target=$3 force=$4
+  local crt="$OUTBOX/$name/fullchain.pem" key="$OUTBOX/$name/privkey.pem"
+  local first=${domains%%,*} reason new_fp cur_fp new_end cur_end
+
+  parse_target "$name" "$target" || { msg_err "$name: invalid target '$target'"; return 1; }
+  if [[ ! -s $crt || ! -s $key ]]; then
+    msg_warn "$name: no certificate in the outbox yet (run: certctl renew)"
+    return 0
+  fi
+  if ! reason=$(validate_pair "$crt" "$key" "$first" 2>&1); then
+    msg_err "$name: not installing, $reason"
+    notify "$name: new certificate rejected: $reason"
+    return 1
+  fi
+  if [[ $T_KIND == ct ]]; then
+    ct_exists "$T_CT" || { msg_err "$name: CT $T_CT does not exist"; return 1; }
+    ct_running "$T_CT" || { msg_warn "$name: CT $T_CT is not running, will retry later"; return 1; }
+  fi
+
+  new_fp=$(cert_fp <"$crt")
+  cur_fp=$(installed_fp)
+  if [[ $new_fp == "$cur_fp" && $force != 1 ]]; then
+    msg_ok "$name: up to date ($(describe_target "$name" "$target"))"
+    return 0
+  fi
+  if [[ -n $cur_fp && $force != 1 ]]; then
+    new_end=$(cert_end_epoch "$crt")
+    cur_end=$(installed_end_epoch)
+    if [[ -n $cur_end ]] && ((new_end < cur_end)); then
+      msg_warn "$name: installed certificate expires later than the outbox one; not downgrading (use --force)"
+      return 0
+    fi
+  fi
+
+  if ! install_into_target "$crt" "$key" >>"$LOG" 2>&1; then
+    msg_err "$name: installing into $(describe_target "$name" "$target") failed (see $LOG)"
+    notify "$name: install into $(describe_target "$name" "$target") failed"
+    return 1
+  fi
+  cur_fp=$(installed_fp)
+  if [[ $cur_fp != "$new_fp" ]]; then
+    msg_err "$name: installed, but the target still shows a different certificate"
+    notify "$name: install did not take effect"
+    return 1
+  fi
+  msg_ok "$name: installed into $(describe_target "$name" "$target"), $(days_left "$crt") days left"
+  notify "$name: new certificate installed ($(days_left "$crt") days left)"
+}
+
+expiry_watch() {
+  local i crt left
+  for i in "${!C_NAME[@]}"; do
+    crt="$OUTBOX/${C_NAME[i]}/fullchain.pem"
+    [[ -s $crt ]] || continue
+    left=$(days_left "$crt") || continue
+    if ((left < WARN_DAYS)); then
+      msg_warn "${C_NAME[i]}: only $left days left. Renewal in the cert CT may be failing (certctl status)."
+      notify "${C_NAME[i]}: only $left days left, renewal may be failing"
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+cmd_deploy() {
+  local force=0 only="" arg i rc=0
+  for arg in "$@"; do
+    case $arg in
+      --force) force=1 ;;
+      -*) die "Unknown option: $arg" ;;
+      *) only=$arg ;;
+    esac
+  done
+  load_conf
+  load_certs
+  log_start deploy "$@"
+  exec 8>"$LOCK"
+  flock -w 300 8 || die "Another certctl deploy is still running."
+  if [[ -n $only ]]; then
+    cert_index "$only" >/dev/null || die "No certificate named '$only' (see: certctl list)"
+  fi
+  for i in "${!C_NAME[@]}"; do
+    [[ -n $only && ${C_NAME[i]} != "$only" ]] && continue
+    deploy_one "${C_NAME[i]}" "${C_DOMAINS[i]}" "${C_TARGET[i]}" "$force" || rc=1
+  done
+  expiry_watch
+  return "$rc"
+}
+
+ct_preflight() {   # ct_preflight [domains...] -> runs checks in the cert CT
+  local pairs=() pair d
+  for d in "$@"; do
+    while IFS= read -r pair; do pairs+=("$pair"); done < <(challenge_pairs "$d")
+  done
+  pct exec "$CTID" -- "$CT_LIB/preflight" "$ACME_ENV" "$CHALLENGE_ZONE" "${pairs[@]}" </dev/null
+}
+
+cmd_preflight() {
+  load_conf
+  load_certs
+  ct_running "$CTID" || die "Cert CT $CTID is not running."
+  header "Checking what lego needs (from inside CT $CTID)"
+  if ct_preflight "${C_DOMAINS[@]}"; then
+    msg_ok "All checks passed."
+  else
+    die "Fix the failed checks above, then run: certctl preflight"
+  fi
+}
+
+ct_renew() {
+  msg_info "Running lego in CT $CTID ($ACME_ENV). Renewals may pause up to 8 minutes first: lego spreads load on purpose."
+  pct exec "$CTID" -- "$CT_LIB/renew" </dev/null
+}
+
+cmd_renew() {
+  load_conf
+  load_certs
+  log_start renew
+  ct_running "$CTID" || die "Cert CT $CTID is not running."
+  ct_renew || die "lego failed. Check the output above, or run: certctl preflight"
+  cmd_deploy || exit 1
+}
+
+cmd_list() {
+  load_conf
+  load_certs
+  printf '\n %s%-12s %-40s %s%s\n' "$C_BOLD" NAME DOMAINS TARGET "$C_0"
+  local i
+  for i in "${!C_NAME[@]}"; do
+    printf ' %-12s %-40s %s\n' "${C_NAME[i]}" "${C_DOMAINS[i]//,/, }" "$(describe_target "${C_NAME[i]}" "${C_TARGET[i]}")"
+  done
+  printf '\n Cert CT %s · Let'\''s Encrypt %s · base %s · challenge zone %s\n\n' \
+    "$CTID" "$ACME_ENV" "$BASE_DOMAIN" "$CHALLENGE_ZONE"
+}
+
+cmd_status() {
+  load_conf
+  load_certs
+  header "Certificates"
+  printf ' %-12s %-11s %-11s %s\n' NAME OUTBOX INSTALLED TARGET
+  local i crt left state cur_fp
+  for i in "${!C_NAME[@]}"; do
+    crt="$OUTBOX/${C_NAME[i]}/fullchain.pem"
+    left="-" state="-"
+    if [[ -s $crt ]]; then
+      left="$(days_left "$crt")d left"
+      if parse_target "${C_NAME[i]}" "${C_TARGET[i]}"; then
+        if [[ $T_KIND == ct ]] && ! ct_running "$T_CT"; then
+          state="CT stopped"
+        else
+          cur_fp=$(installed_fp)
+          if [[ $cur_fp == "$(cert_fp <"$crt")" ]]; then state="yes"; else state="${C_Y}no${C_0}"; fi
+        fi
+      fi
+    fi
+    printf ' %-12s %-11s %-11s %s\n' "${C_NAME[i]}" "$left" "$state" "$(describe_target "${C_NAME[i]}" "${C_TARGET[i]}")"
+  done
+
+  header "Cert container (CT $CTID)"
+  if ct_running "$CTID"; then
+    pct exec "$CTID" -- /usr/local/bin/lego --version </dev/null 2>/dev/null | sed 's/^/ /' || true
+    pct exec "$CTID" -- systemctl list-timers certctl-renew.timer --no-pager </dev/null 2>/dev/null | sed 's/^/ /' || true
+    pct exec "$CTID" -- systemctl show certctl-renew.service -p Result -p ExecMainExitTimestamp </dev/null 2>/dev/null | sed 's/^/ /' || true
+    printf ' Last renewal log:  pct exec %s -- journalctl -u certctl-renew -n 50\n' "$CTID"
+  else
+    msg_warn "CT $CTID is not running."
+  fi
+
+  header "Host"
+  systemctl list-timers certctl-deploy.timer --no-pager 2>/dev/null | sed 's/^/ /' || true
+  printf ' Path watcher: %s\n' "$(systemctl is-active certctl-deploy.path 2>/dev/null || true)"
+  printf ' Let'\''s Encrypt environment: %s\n\n' "$ACME_ENV"
+}
+
+parse_target_or_die() {
+  parse_target "$1" "$2" || die "Invalid target '$2'. Use: host | caddy:<ctid> | pbs:<ctid> | cockpit:<ctid> | custom:<ctid>:<cert>:<key>:<group>:<reload command>"
+}
+
+cmd_add() {
+  load_conf
+  load_certs
+  local name=${1:-} domains=${2:-} target=${3:-} d
+  if [[ -z $name ]]; then
+    header "Add a certificate"
+    name=$(ask "Name (short, lowercase, e.g. app)" "")
+    domains=$(ask "Domains, comma-separated (e.g. *.app.$BASE_DOMAIN)" "")
+    target=$(ask "Install into (host | caddy:<ctid> | pbs:<ctid> | cockpit:<ctid> | custom:...)" "")
+  fi
+  [[ -n $name && -n $domains && -n $target ]] || die "Usage: certctl add <name> <domain>[,<domain>...] <target>"
+  valid_name "$name" || die "Name must be lowercase letters, digits and dashes (max 31)."
+  cert_index "$name" >/dev/null && die "A certificate named '$name' already exists."
+  domains=${domains// /}
+  local IFS=,
+  for d in $domains; do
+    valid_domain "$d" || die "Not a valid domain: $d"
+    challenge_label "$d" >/dev/null || die "$d is not under $BASE_DOMAIN; the deSEC token can't validate it."
+  done
+  unset IFS
+  parse_target_or_die "$name" "$target"
+  if [[ $T_KIND == ct ]] && ! ct_exists "$T_CT"; then
+    msg_warn "CT $T_CT doesn't exist (yet). The certificate will wait in the outbox until it does."
+  fi
+
+  log_start add "$name" "$domains" "$target"
+  C_NAME+=("$name") C_DOMAINS+=("$domains") C_TARGET+=("$target")
+  write_certs
+  run_step "Pushing lego configuration to CT $CTID" push_lego_config
+  msg_ok "Added $name: $domains -> $(describe_target "$name" "$target")"
+  print_dns_requirements "$domains"
+  [[ ${target%%:*} == caddy ]] &&
+    printf '   Caddyfile: tls /etc/caddy/certs/%s.crt /etc/caddy/certs/%s.key\n' "$name" "$name"
+
+  if ask_yn "Request it now? (say no if the CNAME or token policy isn't in place yet)" y; then
+    header "Preflight"
+    ct_preflight "$domains" || die "Fix the failed checks, then run: certctl renew"
+    ct_renew || die "lego failed. Check the output above."
+    cmd_deploy "$name" || exit 1
+  else
+    msg_info "Later: certctl preflight && certctl renew"
+  fi
+}
+
+cmd_remove() {
+  load_conf
+  load_certs
+  local name=${1:-} i
+  [[ -n $name ]] || die "Usage: certctl remove <name>"
+  i=$(cert_index "$name") || die "No certificate named '$name'."
+  ask_yn "Remove '$name' (${C_DOMAINS[i]})? The installed copy on the target stays until you replace it." n || exit 0
+  log_start remove "$name"
+  unset 'C_NAME[i]' 'C_DOMAINS[i]' 'C_TARGET[i]'
+  C_NAME=("${C_NAME[@]}") C_DOMAINS=("${C_DOMAINS[@]}") C_TARGET=("${C_TARGET[@]}")
+  write_certs
+  run_step "Pushing lego configuration to CT $CTID" push_lego_config
+  rm -rf "${OUTBOX:?}/$name"
+  pct exec "$CTID" -- rm -f "/var/lib/certctl-hook/$name" </dev/null || true
+  msg_ok "Removed $name. lego archives its copy on its next run (kept 30 days)."
+  msg_info "You can also delete its CNAME and deSEC policy if nothing else uses them."
+}
+
+cmd_set_env() {
+  local env=${1:-}
+  [[ $env == staging || $env == production ]] || die "Usage: certctl set-env staging|production"
+  load_conf
+  load_certs
+  [[ $env == "$ACME_ENV" ]] && { msg_ok "Already using $env."; return 0; }
+  local old=$ACME_ENV
+  log_start set-env "$env"
+  ACME_ENV=$env
+  write_conf
+  run_step "Pushing lego configuration to CT $CTID" push_lego_config
+  msg_ok "Now using Let's Encrypt $env (lego data in $CT_STORAGE/$env)."
+  if ask_yn "Request $env certificates for everything now?" y; then
+    ct_renew || die "lego failed. Check the output above."
+    cmd_deploy || exit 1
+  fi
+  if [[ $old == staging ]] && ask_yn "Delete the old staging data in the CT ($CT_STORAGE/staging)?" y; then
+    pct exec "$CTID" -- rm -rf "$CT_STORAGE/staging" </dev/null
+    msg_ok "Staging data deleted."
+  fi
+}
+
+cmd_token() {
+  load_conf
+  ct_running "$CTID" || die "Cert CT $CTID is not running."
+  log_start token
+  local token
+  token=$(read_token)
+  run_step "Storing the token in CT $CTID" push_token "$token"
+  unset token
+  load_certs
+  header "Preflight"
+  ct_preflight "${C_DOMAINS[@]}" || msg_warn "Some checks failed (see above)."
+}
+
+cmd_uninstall() {
+  need_root
+  load_conf
+  header "Uninstall certctl"
+  printf '   This destroys cert CT %s (lego data, ACME account, deSEC token) and removes certctl from this host.\n' "$CTID"
+  printf '   Certificates already installed on targets stay in place and keep working until they expire.\n'
+  local reply
+  reply=$(ask "Type the CT ID ($CTID) to confirm" "")
+  [[ $reply == "$CTID" ]] || die "Not confirmed; nothing changed."
+  log_start uninstall
+  systemctl disable --now certctl-deploy.path certctl-deploy.timer >/dev/null 2>&1 || true
+  rm -f "$UNIT_DIR"/certctl-deploy.{service,path,timer}
+  systemctl daemon-reload
+  if ct_exists "$CTID"; then
+    ct_running "$CTID" && run_step "Stopping CT $CTID" pct stop "$CTID"
+    run_step "Destroying CT $CTID" pct destroy "$CTID" --purge 1
+  fi
+  rm -rf "${OUTBOX:?}" "${CONF_DIR:?}"
+  rmdir "$STATE_DIR" 2>/dev/null || true
+  rm -f "$SELF"
+  msg_ok "certctl removed."
+  msg_info "Delete this host's token in deSEC (Token Management) so it can't be used again."
+}
+
+# ---------------------------------------------------------------------------
+# adopt: host-side setup for a container built by ct/certs.sh
+# ---------------------------------------------------------------------------
+ask_or_var() {   # ask_or_var VARNAME "Question" default -> value from $VARNAME if set, else asks
+  local var=$1 prompt=$2 default=${3:-}
+  if [[ -n ${!var+x} ]]; then printf '%s' "${!var}"; else ask "$prompt" "$default"; fi   # set, even empty, = answered
+}
+
+yn_or_var() {   # yn_or_var VARNAME "Question" y|n -> 0 for yes
+  local var=$1 prompt=$2 default=$3 v=${!1:-}
+  if [[ -n $v ]]; then [[ ${v,,} =~ ^(y|yes|1|true)$ ]]; else ask_yn "$prompt" "$default"; fi
+}
+
+wait_for_ct() {   # wait until the CT answers pct exec and the outbox is mounted
+  local i
+  for i in $(seq 1 30); do
+    if pct exec "$CTID" -- mountpoint -q "$CT_OUTBOX" </dev/null >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  echo "CT $CTID did not come back with $CT_OUTBOX mounted within 60s" >&2
+  return 1
+}
+
+free_mp_index() {   # first unused mpN in the CT config
+  local n
+  for n in $(seq 0 255); do
+    pct config "$CTID" 2>/dev/null | grep -q "^mp$n:" || { printf '%s' "$n"; return 0; }
+  done
+  return 1
+}
+
+INSTALL_CTID=""
+adopt_exit_hint() {
+  local rc=$?
+  ((rc != 0)) && [[ -n $INSTALL_CTID ]] || return 0
+  msg_err "Host setup did not finish. CT $INSTALL_CTID and its token are untouched."
+  printf '      Fix the cause, then delete %s and run: certctl adopt %s\n' "$CONF_DIR" "$INSTALL_CTID" >&2
+}
+
+cmd_adopt() {
+  need_root
+  need_pve
+  local ctid=${1:-}
+  [[ -n $ctid ]] && valid_ctid "$ctid" || die "Usage: certctl adopt <ctid>   (a container made by ct/certs.sh)"
+  ct_exists "$ctid" || die "CT $ctid does not exist."
+  [[ -e $CONF ]] && die "This host is already set up (see $CONF). Use certctl status, or certctl uninstall first."
+  CTID=$ctid
+  log_start adopt "$ctid"
+  ct_running "$CTID" || run_step "Starting CT $CTID" pct start "$CTID"
+  pct exec "$CTID" -- test -x /usr/local/bin/lego -a -s "$CT_LEGO_DIR/desec.env" -a -x "$CT_LIB/renew" </dev/null ||
+    die "CT $CTID doesn't look like a certs container (lego, deSEC token or helper scripts missing)."
+
+  header "certctl $VERSION · host setup for CT $CTID on $(hostname -s)"
+  printf '   Enter accepts the [default]. Set var_certs_* variables to skip these questions.\n'
+  local short host_name="" host_domain=""
+  short=$(hostname -s)
+  BASE_DOMAIN=$(ask_or_var var_certs_domain "Base domain (e.g. example.com)" "")
+  valid_domain "$BASE_DOMAIN" || die "A valid base domain is required (or set var_certs_domain): '$BASE_DOMAIN'"
+  CHALLENGE_ZONE=$(ask_or_var var_certs_zone "deSEC challenge zone" "acme.$BASE_DOMAIN")
+  valid_domain "$CHALLENGE_ZONE" || die "Not a valid domain: $CHALLENGE_ZONE"
+  ACME_EMAIL=$(ask_or_var var_certs_email "ACME account email (optional, Enter to skip)" "")
+  if [[ -n ${var_certs_env:-} ]]; then
+    ACME_ENV=$var_certs_env
+    [[ $ACME_ENV == staging || $ACME_ENV == production ]] || die "var_certs_env must be staging or production."
+  elif ask_yn "Start with Let's Encrypt staging (test certs, switch later with: certctl set-env production)?" y; then
+    ACME_ENV=staging
+  else
+    ACME_ENV=production
+  fi
+  NOTIFY_URL=$(ask_or_var var_certs_notify "ntfy topic URL for alerts (optional, Enter to skip)" "")
+  REPO_URL=${COMMUNITY_SCRIPTS_URL:-$REPO_URL}
+  if yn_or_var var_certs_host_cert "Issue a certificate for this host's Proxmox GUI?" y; then
+    host_name=$(ask_or_var var_certs_host_name "  Certificate name" "$short")
+    valid_name "$host_name" || die "Name must be lowercase letters, digits and dashes."
+    host_domain=$(ask_or_var var_certs_host_domain "  Domain" "$short.$BASE_DOMAIN")
+    valid_domain "$host_domain" || die "Not a valid domain: $host_domain"
+    challenge_label "$host_domain" >/dev/null || die "$host_domain is not under $BASE_DOMAIN."
+  fi
+
+  header "Setting up the host"
+  INSTALL_CTID=$CTID
+  trap adopt_exit_hint EXIT
+  install -d -m 0700 "$STATE_DIR"
+  install -d -m 0700 -o "$UID_OFFSET" -g "$UID_OFFSET" "$OUTBOX"
+  touch "$OUTBOX/.updated"
+  chown "$UID_OFFSET:$UID_OFFSET" "$OUTBOX/.updated"
+  if pct exec "$CTID" -- mountpoint -q "$CT_OUTBOX" </dev/null >/dev/null 2>&1; then
+    msg_ok "Outbox already mounted in CT $CTID"
+  else
+    local mp
+    mp=$(free_mp_index) || die "No free mount point index in CT $CTID."
+    run_step "Bind-mounting the outbox into CT $CTID (mp$mp)" pct set "$CTID" "-mp$mp" "$OUTBOX,mp=$CT_OUTBOX"
+    run_step "Restarting CT $CTID to apply the mount" pct reboot "$CTID"
+    run_step "Waiting for CT $CTID" wait_for_ct
+  fi
+
+  if [[ -n $host_name ]]; then
+    C_NAME=("$host_name") C_DOMAINS=("$host_domain") C_TARGET=("host")
+  else
+    C_NAME=() C_DOMAINS=() C_TARGET=()
+  fi
+  write_conf
+  write_certs
+  run_step "Writing lego configuration into CT $CTID" push_lego_config
+  run_step "Starting the daily renewal timer in CT $CTID" pct exec "$CTID" -- systemctl enable --now certctl-renew.timer
+  local src
+  src=$(readlink -f "${BASH_SOURCE[0]}")
+  if [[ -f $src && $src != "$SELF" ]]; then
+    run_step "Installing certctl as $SELF" install -m 0755 "$src" "$SELF"
+  fi
+  run_step "Setting up the host's deploy watcher" write_host_units
+  INSTALL_CTID=""   # from here on, failures are fixable with certctl commands
+
+  header "Preflight"
+  if ((${#C_NAME[@]} > 0)); then
+    print_dns_requirements "$host_domain"
+    if ct_preflight "$host_domain"; then
+      header "First certificate"
+      if ct_renew; then
+        cmd_deploy || msg_warn "Some certificates were not installed; see above."
+      else
+        msg_warn "lego failed. Check the output above, fix, then run: certctl renew"
+      fi
+    else
+      msg_warn "Fix the failed checks, then run: certctl preflight && certctl renew"
+    fi
+  else
+    ct_preflight || msg_warn "Fix the failed checks, then run: certctl preflight"
+  fi
+
+  header "Done"
+  printf '   Add more:     certctl add app '\''*.app.%s'\'' caddy:100\n' "$BASE_DOMAIN"
+  printf '   Check:        certctl status\n'
+  [[ $ACME_ENV == staging ]] &&
+    printf '   Go live:      certctl set-env production   (once the staging certs look right)\n'
+  printf '   Everything:   certctl help\n\n'
+}
+
+cmd_install() {
+  cat <<EOF
+
+certctl doesn't create containers itself. Build the cert container with the
+community-scripts style one-liner from your repo, which then sets up this host:
+
+  bash -c "\$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/ct/certs.sh)"
+
+To set up this host for a certs container that already exists:  certctl adopt <ctid>
+
+EOF
+}
+
+cmd_update() {   # run the community-scripts `update` inside the cert CT (Debian, lego, helpers)
+  load_conf
+  ct_running "$CTID" || die "Cert CT $CTID is not running."
+  msg_info "Running 'update' inside CT $CTID"
+  pct exec "$CTID" -- bash -lc update
+}
+
+cmd_self_update() {
+  need_root
+  load_conf
+  [[ -n $REPO_URL ]] || die "REPO_URL is empty in $CONF; set it to your repo's raw URL."
+  local tmp ok=0
+  tmp=$(mktemp -p /run certctl.XXXXXX)
+  if curl -fsSL "$REPO_URL/tools/certs/certctl" -o "$tmp" && bash -n "$tmp"; then
+    install -m 0755 "$tmp" "$SELF" && ok=1
+  fi
+  rm -f "$tmp"
+  ((ok == 1)) || die "Could not download a valid certctl from $REPO_URL/tools/certs/certctl"
+  msg_ok "certctl updated: $("$SELF" version)"
+}
+
+usage() {
+  cat <<EOF
+
+${C_BOLD}certctl $VERSION${C_0}: per-host Let's Encrypt certificates for Proxmox VE (lego v5 + deSEC)
+
+${C_BOLD}Setup${C_0}
+  certctl adopt <ctid>                set up this host for a CT made by ct/certs.sh (ct/certs.sh runs this)
+  certctl uninstall                   destroy the cert CT and remove certctl
+
+${C_BOLD}Certificates${C_0}
+  certctl list                        what is configured
+  certctl status                      expiry, what is installed, timers
+  certctl add [name domains target]   add a certificate (interactive without arguments)
+  certctl remove <name>               stop managing a certificate
+  certctl renew                       run lego now, then deploy
+  certctl deploy [--force] [name]     install outbox certificates into their targets
+
+${C_BOLD}Maintenance${C_0}
+  certctl preflight                   check network, token and CNAMEs from inside the CT
+  certctl set-env staging|production  switch Let's Encrypt environment
+  certctl token                       replace the deSEC token in the CT
+  certctl update                      run 'update' in the CT: Debian, lego (stays on v$LEGO_MAJOR.x), helpers
+  certctl self-update                 update certctl on this host from your repo
+
+${C_BOLD}Targets${C_0}
+  host                                this host's Proxmox GUI (pvenode cert set)
+  caddy:<ctid>                        /etc/caddy/certs/<name>.crt|.key, reload caddy
+  pbs:<ctid>                          Proxmox Backup Server proxy.pem/.key, reload proxy
+  cockpit:<ctid>                      /etc/cockpit/ws-certs.d/99-certctl.crt|.key
+  custom:<ctid>:<cert>:<key>:<group>[,<group>]:<reload command>
+
+${C_BOLD}Examples${C_0}
+  certctl add app '*.app.example.com' caddy:100
+  certctl add pbs pbs.example.com pbs:120
+  certctl add cockpit cockpit.example.com cockpit:110
+
+Files: $CONF, $CERTS, outbox $OUTBOX, log $LOG
+EOF
+}
+
+main() {
+  local cmd=${1:-help}
+  shift || true
+  case $cmd in
+    install)        cmd_install "$@" ;;
+    adopt)          cmd_adopt "$@" ;;
+    uninstall)      cmd_uninstall "$@" ;;
+    list|ls)        cmd_list "$@" ;;
+    status)         cmd_status "$@" ;;
+    add)            need_root; cmd_add "$@" ;;
+    remove|rm)      need_root; cmd_remove "$@" ;;
+    renew)          need_root; cmd_renew "$@" ;;
+    deploy)         need_root; cmd_deploy "$@" || exit 1 ;;
+    preflight)      need_root; cmd_preflight "$@" ;;
+    set-env)        need_root; cmd_set_env "$@" ;;
+    token)          need_root; cmd_token "$@" ;;
+    update)         need_root; cmd_update "$@" ;;
+    self-update)    cmd_self_update "$@" ;;
+    version|--version|-v) printf 'certctl %s\n' "$VERSION" ;;
+    help|--help|-h) usage ;;
+    *) usage; die "Unknown command: $cmd" ;;
+  esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
