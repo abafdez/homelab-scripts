@@ -23,6 +23,7 @@ The terminal window/tab title shows the same (`[HOST] pve1`), so a tab tells you
 - Plain POSIX sh, so it also works in Alpine containers (in login shells; their `pct enter` shell is non-login and has no `.bashrc`).
 - Containers are changed from the host with `pct push` and `pct exec`. Only running ones can be changed; stopped ones are listed so you can run the tool again later.
 - Safe to run again at any time: the file is rewritten, and the `.bashrc` line is never added twice.
+- After `uninstall`, the shell you ran it in keeps its prompt until you open a new one (or run `exec bash -l`).
 
 ## Prerequisites
 
@@ -44,20 +45,18 @@ None are required. Optional arguments:
 
 ## Usage (on the Proxmox host shell)
 
-From a release tag (recommended, see Security in the [README](../README.md#security)). Set `REF` first:
-
 ```bash
-REF=v0.3.0
-U="https://raw.githubusercontent.com/abafdez/homelab-scripts/$REF"
-bash -c "$(curl -fsSL "$U/tools/pve-shell/pve-shell.sh")"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)"
 ```
 
-With arguments (the word after the script is a placeholder for `$0`):
+With arguments (the word `pve-shell` after the script is a placeholder for `$0`, then come the real arguments):
 
 ```bash
-bash -c "$(curl -fsSL "$U/tools/pve-shell/pve-shell.sh")" pve-shell install --cts all
-bash -c "$(curl -fsSL "$U/tools/pve-shell/pve-shell.sh")" pve-shell uninstall --cts all
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)" pve-shell install --cts all
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)" pve-shell uninstall --cts all
 ```
+
+To
 
 Then open a new shell, or run `. /etc/profile.d/zz-homelab-prompt.sh` in the current one.
 

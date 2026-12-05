@@ -274,7 +274,7 @@ main() {
   else
     uninstall_host
     for id in "${CTS[@]}"; do uninstall_ct "$id" || failed=1; done
-    msg_info "Open a new shell to get the default prompt back."
+    msg_info "This shell keeps its prompt until you open a new one (or run: exec bash -l)."
   fi
   ((failed == 0)) || die "Some containers failed (see above). Fix them and run again: it's safe to repeat."
 }

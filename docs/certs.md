@@ -45,20 +45,23 @@ There is deliberately no variable for the deSEC token: the engine saves every `v
 
 ## Install (on the Proxmox host shell)
 
-From a release tag (recommended, see [Security](#security)). Set `REF` and your base domain first:
+Two commands. In the second, replace `example.com` with your base domain (and add any other `var_certs_*=` values from the table above in front of it).
+
+1. Install certctl on the host:
 
 ```bash
-REF=v0.3.0
-DOMAIN=example.com
-U="https://raw.githubusercontent.com/abafdez/homelab-scripts/$REF"
-curl -fsSL "$U/tools/certs/certctl" -o /usr/local/sbin/certctl && chmod 0755 /usr/local/sbin/certctl
-export COMMUNITY_SCRIPTS_URL="$U"
-var_certs_domain="$DOMAIN" bash -c "$(curl -fsSL "$U/ct/certs.sh")"
+curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/certs/certctl -o /usr/local/sbin/certctl && chmod 0755 /usr/local/sbin/certctl
 ```
 
-To follow `main` instead (always the newest code), use `U=https://raw.githubusercontent.com/abafdez/homelab-scripts/main` and the same commands.
+2. Build the cert container:
 
-Both the `curl` of `certctl` and `COMMUNITY_SCRIPTS_URL` must use the same URL: the container's `update` and `certctl self-update` keep fetching from it.
+```bash
+var_certs_domain=example.com bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/ct/certs.sh)"
+```
+
+The container's `update` and `certctl self-update` keep fetching from `main`.
+
+To pin a release instead: replace `main` with the tag in both URLs, and put `COMMUNITY_SCRIPTS_URL=https://raw.githubusercontent.com/abafdez/homelab-scripts/<tag>` in front of the second command too (otherwise the container's install script still comes from `main`). Check the tag includes this flow: `v0.2.0` doesn't.
 
 What happens:
 1. The usual community-scripts menu (Default / Advanced) builds the container. Choose Advanced if you want to set the CT ID and a static IP yourself.
@@ -89,7 +92,7 @@ Targets: `host`, `caddy:<ctid>`, `pbs:<ctid>`, `cockpit:<ctid>`, or `custom:<cti
 
 These scripts run as root on your Proxmox host and in the container, and they are fetched from this repository at install and update time. Whoever can change what that URL serves can run code as root on every host that uses it. So:
 
-- **Install from a tag**, not `main`. A host then only runs code you deliberately released. To upgrade, set `REPO_URL` in `/etc/certctl/certctl.conf` to the new tag and run `certctl self-update`. For the strongest pin, use a commit SHA instead of a tag: tags can be moved, commits can't.
+- **Install from a tag** rather than `main` once releases exist (see the pinning note under Install). A host then only runs code you deliberately released. To upgrade, set `REPO_URL` in `/etc/certctl/certctl.conf` to the new tag and run `certctl self-update`. For the strongest pin, use a commit SHA instead of a tag: tags can be moved, commits can't.
 - **Protect the account and the repo**: 2FA on GitHub, and a ruleset on `main` and on tags `v*` that blocks force-pushes and deletions.
 - **Read a release before you tag it.** lego itself comes from go-acme's GitHub releases, and the engine from `community-scripts/core`, both outside this repo. That's the same trust as any community-scripts install.
 
