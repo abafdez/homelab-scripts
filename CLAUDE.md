@@ -12,6 +12,7 @@ docs/<app>.md required what it does, prerequisites, firewall needs, usage
 README.md index: one line per script + how to install + security notes
 APP="My App" → the engine derives NSAPP=myapp (lowercase, spaces removed). The files must be ct/myapp.sh and install/myapp-install.sh. If the file name needs a dash that APP lacks, set NSAPP="my-app" and var_install="${NSAPP}-install" right after variables.
 One app per pair of files. No shared helper scripts of our own between apps.
+Host-only tools (no container, e.g. pve-shell): tools/<tool>/<tool>.sh + docs/<tool>.md + README section. Standalone like upstream's tools/pve/*.sh (no engine; own msg_* helpers), run as root on the host with bash -c "$(curl ...)" [args]. Arguments for every choice, a whiptail menu only when there is a terminal and no argument, a safe default (do less) without a terminal. Idempotent, with an uninstall. Changes inside containers only via pct push/pct exec, POSIX sh there (CTs may be Alpine), running CTs only.
 Container script: ct/<app>.sh
 
 Keep it linear: declare, call the engine, define update_script. Template:
