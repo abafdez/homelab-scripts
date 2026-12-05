@@ -32,8 +32,10 @@
 #
 #   host     /var/lib/certctl/outbox is the same folder (bind mount). The path
 #            unit certctl-deploy.path sees .updated change and runs
-#            `certctl deploy`: validate each cert (parses, not expired, key
-#            matches, covers its domain), then install it into its target with
+#            `certctl deploy`: copy each pair out THROUGH the cert CT (pct exec,
+#            so CT-made symlinks can't point at host files), validate the copy
+#            (parses, not expired, key matches, every domain in its SAN list,
+#            trusted chain in production), then install it into its target with
 #            pvenode (the host GUI) or pct push + pct exec (a container), and
 #            reload the service. certctl-deploy.timer re-runs it daily as a
 #            safety net and warns when a cert is close to expiry.
@@ -59,7 +61,8 @@
 #   lego v5 configuration       .lego.yml rendering, pushing files into the CT
 #   Host systemd units          the deploy path watcher and daily timer
 #   Certificate checks          fingerprints, expiry, cert/key validation
-#   Deploy                      outbox -> targets (deploy_one is the core)
+#   Deploy                      outbox -> targets (deploy_pair is the core;
+#                               the pair is read through the cert CT, never via host paths)
 #   Commands                    cmd_* = one per `certctl <command>`
 #   adopt                       first-time / repeat host setup, and the hook entry
 #   main                        dispatch: no args + NSAPP=certs + CTID -> hook mode
@@ -660,21 +663,48 @@ days_left() {   # days_left FILE
   printf '%s' $(((end - $(date +%s)) / 86400))
 }
 
-# Before installing anything, make sure the outbox pair is sane:
+# Before installing anything, make sure the pair is sane:
 #   1. the cert parses
 #   2. it hasn't expired (-checkend 0)
 #   3. the key belongs to the cert: compare the public key derived from each
-#   4. it covers the first configured domain (in subjectAltName)
+#   4. EVERY configured domain is in the cert's subjectAltName list, compared
+#      exactly (a substring match would accept a.example.com.evil.tld)
+#   5. production only: the chain verifies against the host's trust store, so a
+#      self-signed cert with the right names is refused. Staging certs come from
+#      untrusted test roots, so there this check is skipped. (It also catches a
+#      leftover staging cert after `certctl set-env production`.)
 # A broken or wrong cert is rejected rather than taking a service down.
-validate_pair() {   # validate_pair CRT KEY FIRST_DOMAIN -> fails with a reason on stderr
-  local crt=$1 key=$2 first=$3 a b
+# Works on the private copies deploy_one made, never on the outbox itself.
+validate_pair() {   # validate_pair CRT KEY DOMAINS(comma-separated) -> fails with a reason on stderr
+  local crt=$1 key=$2 domains=$3 a b sans d dir
+  local -a want
   openssl x509 -in "$crt" -noout >/dev/null 2>&1 || { echo "not a valid certificate" >&2; return 1; }
   openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1 || { echo "certificate has expired" >&2; return 1; }
   a=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null | sha256sum)
   b=$(openssl pkey -in "$key" -pubout 2>/dev/null | sha256sum)
   [[ -n $a && $a == "$b" ]] || { echo "private key does not match the certificate" >&2; return 1; }
-  openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | grep -qF "DNS:$first" ||
-    { echo "certificate does not cover $first" >&2; return 1; }
+  # SAN list, one name per line: skip the "X509v3 Subject Alternative Name:"
+  # header, split on commas, keep the DNS: entries without the prefix.
+  sans=$(openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr ',' '\n' |
+    sed -n 's/^[[:space:]]*DNS://p')
+  # read -a splits on commas without glob expansion (a bare *.app.example.com
+  # in a for list would match files in the current folder).
+  IFS=, read -r -a want <<<"$domains"
+  for d in "${want[@]}"; do
+    grep -qxF -- "$d" <<<"$sans" || { echo "certificate does not cover $d" >&2; return 1; }
+  done
+  if [[ $ACME_ENV == production ]]; then
+    # fullchain.pem = leaf cert first, then the intermediates: split them, then
+    # verify the leaf for TLS-server use, intermediates as untrusted helpers.
+    dir=$(dirname "$crt")
+    awk -v leaf="$dir/leaf.pem" -v inter="$dir/inter.pem" \
+      '/-----BEGIN CERTIFICATE-----/ { n++ } n == 1 { print > leaf } n > 1 { print > inter }' "$crt"
+    if [[ -s $dir/inter.pem ]]; then
+      openssl verify -purpose sslserver -untrusted "$dir/inter.pem" "$dir/leaf.pem" >/dev/null 2>&1
+    else
+      openssl verify -purpose sslserver "$dir/leaf.pem" >/dev/null 2>&1
+    fi || { echo "certificate chain is not trusted (self-signed, or still a staging cert?)" >&2; return 1; }
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -720,26 +750,63 @@ install_into_target() {   # install_into_target CRT KEY   (needs T_* set)
   fi
 }
 
-# deploy_one: the core of the host side. For one certificate:
-#   1. parse the target; nothing in the outbox yet -> nothing to do
-#   2. validate the pair (reject + notify if bad)
+# fetch_from_outbox NAME DIR: copy NAME's fullchain.pem and privkey.pem into
+# the host folder DIR, reading them from INSIDE the cert CT (pct exec ... cat).
+# Why not just read $OUTBOX on the host: the cert CT owns that folder, so a
+# compromised CT could put symlinks there (or swap files between our check and
+# our read) and make root on the host read host files, e.g. the host's own GUI
+# key, and push them into a target CT. Read through the CT, any symlink
+# resolves inside the CT's own filesystem, where it can only reach the CT's own
+# files. Each file is capped at 64 KiB (a cert chain is a few KiB), so a
+# hostile CT can't fill /run. Returns 1 if a file is missing or empty, 2 if too big.
+OUTBOX_MAX=65536
+fetch_from_outbox() {
+  local name=$1 dir=$2 f size
+  for f in fullchain.pem privkey.pem; do
+    pct exec "$CTID" -- cat "$CT_OUTBOX/$name/$f" </dev/null 2>/dev/null | head -c $((OUTBOX_MAX + 1)) >"$dir/$f" || true
+    size=$(stat -c %s "$dir/$f")
+    ((size > 0)) || return 1
+    ((size <= OUTBOX_MAX)) || return 2
+  done
+}
+
+# deploy_one: wrapper that gives deploy_pair a private 0700 folder in /run
+# (RAM) for the copies, and always removes it afterwards, whatever happens.
+deploy_one() {   # deploy_one NAME DOMAINS TARGET FORCE -> 0 ok/up to date, 1 failed
+  local work rc=0
+  work=$(mktemp -d -p /run certctl.XXXXXX)
+  deploy_pair "$work" "$@" || rc=$?
+  rm -rf "$work"
+  return "$rc"
+}
+
+# deploy_pair: the core of the host side. For one certificate:
+#   1. parse the target; copy the pair out of the cert CT (nothing yet -> nothing to do)
+#   2. validate the copies (reject + notify if bad)
 #   3. target CT must exist and be running (else retry later: path/timer run again)
 #   4. same fingerprint as installed -> up to date, stop
 #   5. installed cert expires later than this one -> don't downgrade
 #      (--force skips 4 and 5)
 #   6. install, then read the target again to confirm the new cert is really there
+# Everything after step 1 uses only the private copies in WORK.
 # Returns 1 on failure so cmd_deploy can report it, but keeps going with others.
-deploy_one() {   # deploy_one NAME DOMAINS TARGET FORCE -> 0 ok/up to date, 1 failed
-  local name=$1 domains=$2 target=$3 force=$4
-  local crt="$OUTBOX/$name/fullchain.pem" key="$OUTBOX/$name/privkey.pem"
-  local first=${domains%%,*} reason new_fp cur_fp new_end cur_end
+deploy_pair() {   # deploy_pair WORK NAME DOMAINS TARGET FORCE
+  local work=$1 name=$2 domains=$3 target=$4 force=$5
+  local crt="$work/fullchain.pem" key="$work/privkey.pem"
+  local reason new_fp cur_fp new_end cur_end
 
   parse_target "$name" "$target" || { msg_err "$name: invalid target '$target'"; return 1; }
-  if [[ ! -s $crt || ! -s $key ]]; then
+  local frc=0
+  fetch_from_outbox "$name" "$work" || frc=$?
+  if ((frc == 1)); then
     msg_warn "$name: no certificate in the outbox yet (run: certctl renew)"
     return 0
+  elif ((frc == 2)); then
+    msg_err "$name: not installing, a file in the outbox is larger than $OUTBOX_MAX bytes"
+    notify "$name: outbox file too large, rejected"
+    return 1
   fi
-  if ! reason=$(validate_pair "$crt" "$key" "$first" 2>&1); then
+  if ! reason=$(validate_pair "$crt" "$key" "$domains" 2>&1); then
     msg_err "$name: not installing, $reason"
     notify "$name: new certificate rejected: $reason"
     return 1
@@ -799,6 +866,8 @@ expiry_watch() {
 # Commands
 # ---------------------------------------------------------------------------
 # certctl deploy [--force] [name]: install outbox certs into their targets.
+# expiry_watch and status still read $OUTBOX directly on the host: they only
+# parse a date out of the file and print it, nothing is copied anywhere.
 # Run by certctl-deploy.path/.timer, and at the end of renew/add/set-env.
 # flock on fd 8: waits up to 5 min if another deploy runs, so they never overlap.
 # rc collects failures so one bad cert doesn't stop the others.
@@ -818,6 +887,13 @@ cmd_deploy() {
   flock -w 300 8 || die "Another certctl deploy is still running."
   if [[ -n $only ]]; then
     cert_index "$only" >/dev/null || die "No certificate named '$only' (see: certctl list)"
+  fi
+  # The outbox is read through the cert CT (see fetch_from_outbox), so it must
+  # be running. Still warn about expiry: a stopped cert CT is exactly when that matters.
+  if ! ct_running "$CTID"; then
+    msg_warn "Cert CT $CTID is not running: can't read new certificates. Start it (pct start $CTID)."
+    expiry_watch
+    return 1
   fi
   for i in "${!C_NAME[@]}"; do
     [[ -n $only && ${C_NAME[i]} != "$only" ]] && continue
@@ -1359,8 +1435,8 @@ main() {
     install)        cmd_install "$@" ;;
     adopt)          cmd_adopt "$@" ;;
     uninstall)      cmd_uninstall "$@" ;;
-    list|ls)        cmd_list "$@" ;;
-    status)         cmd_status "$@" ;;
+    list|ls)        need_root; cmd_list "$@" ;;
+    status)         need_root; cmd_status "$@" ;;
     add)            need_root; cmd_add "$@" ;;
     remove|rm)      need_root; cmd_remove "$@" ;;
     renew)          need_root; cmd_renew "$@" ;;

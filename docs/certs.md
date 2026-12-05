@@ -33,7 +33,7 @@ The container part is a normal community-scripts container. The host part is `ce
 | `var_certs_zone` | no | `acme.<domain>` | deSEC challenge zone |
 | `var_certs_email` | no | none | ACME account email |
 | `var_certs_env` | no | `staging` | `staging` or `production` |
-| `var_certs_notify` | no | none | ntfy topic URL for alerts |
+| `var_certs_notify` | no | none | ntfy topic URL for alerts (saved in the engine's app defaults on the host like every `var_*`; anyone who knows a public ntfy topic can read and post to it, so use a hard-to-guess topic or your own ntfy server with access control) |
 | `var_certs_host_cert` | no | `yes` | issue a cert for this host's Proxmox GUI |
 | `var_certs_host_name` | no | host's short name | name of that cert |
 | `var_certs_host_domain` | no | `<hostname>.<domain>` | its domain |
@@ -97,6 +97,8 @@ These scripts run as root on your Proxmox host and in the container, and they ar
 - **Read a release before you tag it.** lego itself comes from go-acme's GitHub releases, and the engine from `community-scripts/core`, both outside this repo. That's the same trust as any community-scripts install.
 
 Secrets never live here. The deSEC token is typed into the container and stays in `/etc/lego/desec.env` (0600). Nothing in this repo, and nothing on the host, contains it. (`certctl token` reads a replacement on the host and passes it through a 0600 file in `/run`, which is RAM, deleted right after.)
+
+The host never trusts the outbox's paths: the cert CT owns that folder, so `certctl deploy` reads each certificate and key through the container (`pct exec ... cat`, 64 KiB cap) into a private folder in `/run`, and validates and installs only those copies. Symlinks a compromised CT might plant resolve inside the CT, never to host files. Validation: the key matches, every configured domain is in the certificate exactly, and in production the chain must verify against the host's trust store. So a self-signed or leftover staging cert is refused.
 
 Homelab shortcuts to be aware of: the outbox is a host bind mount into the cert CT, and the host has root over the target containers (`pct push`/`pct exec`). That's inherent to installing certs from the host.
 
