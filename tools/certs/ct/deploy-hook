@@ -1,33 +1,55 @@
 #!/bin/bash
 # certctl: lego deploy hook. Copies a new certificate into the outbox, which the
 # Proxmox host watches. `deploy-hook --resync` copies every known certificate again.
+#
+# Runs INSIDE the cert container, as /usr/local/lib/certctl/deploy-hook.
+# lego calls it after each certificate it obtains or renews (hooks.deploy in
+# .lego.yml), with these environment variables:
+#   LEGO_HOOK_CERT_NAME      the certificate's name in .lego.yml (e.g. "app")
+#   LEGO_HOOK_CERT_PATH      full chain file in lego's storage
+#   LEGO_HOOK_CERT_KEY_PATH  private key file
+#
+# The handoff to the host:
+#   /srv/outbox (here) is a bind mount of /var/lib/certctl/outbox on the host.
+#   For each cert we write <outbox>/<name>/fullchain.pem and privkey.pem, then
+#   touch <outbox>/.updated. On the host, certctl-deploy.path watches .updated
+#   and starts `certctl deploy`, which validates and installs the cert.
+#   The container never reaches into the host or other CTs; it only drops files.
 set -euo pipefail
 OUTBOX=/srv/outbox
-STATE=/var/lib/certctl-hook
+STATE=/var/lib/certctl-hook   # one file per cert name: where lego keeps its cert and key
 
 copy_one() {
   local name=$1 crt=$2 key=$3 dir
+  # The name becomes a folder in the outbox: refuse anything with / .. etc.
   [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "refusing unexpected certificate name: $name" >&2; return 1; }
   [[ -s $crt && -s $key ]] || { echo "$name: certificate or key file missing" >&2; return 1; }
   dir=$OUTBOX/$name
   install -d -m 0700 "$dir"
+  # Write to hidden temp names, then rename (mv on the same filesystem is atomic),
+  # so the host never reads a half-written file.
   # Key first, certificate last: the host keys on the certificate changing.
   install -m 0600 "$key" "$dir/.privkey.pem.new"
   install -m 0600 "$crt" "$dir/.fullchain.pem.new"
   mv -f "$dir/.privkey.pem.new" "$dir/privkey.pem"
   mv -f "$dir/.fullchain.pem.new" "$dir/fullchain.pem"
+  # Remember where lego keeps this cert, for --resync.
   install -d -m 0700 "$STATE"
   printf '%s\n%s\n' "$crt" "$key" >"$STATE/$name"
   echo "outbox: $name updated"
 }
 
 if [[ ${1:-} == --resync ]]; then
+  # Manual mode: copy every cert lego has handed us before again
+  # (e.g. after the outbox mount was recreated). One bad entry doesn't stop the rest.
   shopt -s nullglob
   for f in "$STATE"/*; do
     { read -r crt; read -r key; } <"$f"
     copy_one "${f##*/}" "$crt" "$key" || true
   done
 else
+  # Normal mode, called by lego: the :? makes it fail loudly if a variable is missing.
   copy_one "${LEGO_HOOK_CERT_NAME:?}" "${LEGO_HOOK_CERT_PATH:?}" "${LEGO_HOOK_CERT_KEY_PATH:?}"
 fi
+# The signal for the host's path watcher (certctl-deploy.path).
 date +%s >"$OUTBOX/.updated"

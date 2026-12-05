@@ -1,7 +1,22 @@
 #!/bin/bash
 # certctl: obtain missing certificates and renew those that are due (lego v5 + .lego.yml).
+#
+# Runs INSIDE the cert container, as /usr/local/lib/certctl/renew. Called by:
+#   - certctl-renew.timer (daily, via certctl-renew.service)
+#   - `certctl renew` / `certctl add` on the host (through pct exec)
+#
+# lego v5 reads ./.lego.yml from the current directory. That file (written by
+# certctl on the host) lists the account, the deSEC challenge, the deploy hook
+# and every certificate. Plain `lego` with no arguments then gets any missing
+# certificate and renews the ones that are due; anything not due is skipped.
+# For each new certificate lego runs the deploy hook (deploy-hook, next to this file).
 set -euo pipefail
+
+# Only one lego run at a time (timer and a manual `certctl renew` could overlap).
+# fd 9 holds the lock until this process ends; -n: if it's taken, exit quietly.
 exec 9>/run/lock/certctl-renew.lock
 flock -n 9 || { echo "a renewal is already running"; exit 0; }
+
 cd /etc/lego
+# exec: lego replaces this shell (keeping the lock fd), and its exit code is ours.
 exec /usr/local/bin/lego
