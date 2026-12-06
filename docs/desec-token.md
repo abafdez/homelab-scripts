@@ -121,19 +121,19 @@ With `whiptail` installed (Debian and Ubuntu usually have it, or `apt install wh
 Without whiptail, or with `--plain`, the same questions are plain line prompts. Lists to tick show `[*]`/`[ ]`: type the numbers to switch, then Enter. Progress is printed as coloured lines either way, with a spinner while it waits for deSEC.
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/desec-token/desec-token.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/desec-token/v2.0.0/tools/desec-token/desec-token.sh)"
 ```
 
 To pass options, put the word `desec-token` after the script; it fills `$0`. For example, to see all tokens:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/desec-token/desec-token.sh)" desec-token --show
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/desec-token/v2.0.0/tools/desec-token/desec-token.sh)" desec-token --show
 ```
 
 Or download it once and run it like any script:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/desec-token/desec-token.sh -o desec-token.sh && chmod +x desec-token.sh
+curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/desec-token/v2.0.0/tools/desec-token/desec-token.sh -o desec-token.sh && chmod +x desec-token.sh
 ```
 
 Examples. Replace the domains, names, addresses and token names with your own:

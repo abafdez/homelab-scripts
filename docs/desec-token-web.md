@@ -35,7 +35,7 @@ There's also a command-line version, for scripts and CI: [desec-token.md](desec-
 How the page will be published isn't decided yet. For now, use a local copy:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/desec-token-web/index.html -o desec-token.html
+curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/desec-token-web/v2.0.0/tools/desec-token-web/index.html -o desec-token.html
 ```
 
 Then open `desec-token.html` in your browser. If the browser refuses to connect from a local file, serve it from your own machine instead:
