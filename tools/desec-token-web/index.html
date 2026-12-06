@@ -1,0 +1,1300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  desec-token (web): shows, sets and live-tests what a deSEC API token may do.
+  One self-contained file: no framework, no external scripts, no server of
+  its own. The browser talks to deSEC's API directly (it allows any origin).
+
+  Copyright (c) 2026 abafdez
+  Author: abafdez
+  License: MIT | https://github.com/abafdez/homelab-scripts/raw/main/LICENSE
+
+  Security, in short (details in docs/desec-token-web.md):
+  - Content-Security-Policy below: only THIS page's script runs (pinned by
+    its sha256; test/web.test.mjs checks it, `--fix` updates it), and the
+    page can only connect to desec.io. The local addresses are there for the
+    offline test mock only (your own machine).
+  - Secrets live in memory only: never in localStorage, cookies or the URL.
+    Closing or reloading the tab forgets them.
+  - Everything that comes from the API is inserted as text, never as HTML.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TtwjFA7XqaxT3fQ/+XaqYmXHnkNWNWP62G0yFlVmrug='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>desec-token: deSEC API token permissions</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #5d6675; --line: #dde1e7;
+    --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700; --err: #cf222e; --mark: #fff8c5;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1218; --card: #171b22; --fg: #e6e9ee; --muted: #9aa3b2; --line: #2b313b;
+            --accent: #4c8dff; --ok: #3fb950; --warn: #d29922; --err: #f85149; --mark: #3a3320; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header, #layout { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 20px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  #session { font-size: 13px; border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 10px; display: flex; gap: 8px; align-items: center; }
+  #session b { font-family: var(--mono); font-size: 15px; }
+  #session.low { border-color: var(--err); color: var(--err); }
+  #session button { padding: 2px 8px; font-size: 13px; }
+  /* Wide screens: token settings and activity in a column on the right. */
+  #side { display: none; }
+  @media (min-width: 1200px) {
+    header, #layout { max-width: 1500px; }
+    #layout { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 0 16px; }
+    #side { display: block; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 16px 0; }
+    #side .card { margin-top: 0; }
+    #side #activity { max-height: 45vh; overflow-y: auto; }
+  }
+  .dur { margin: 10px 0; }
+  .dur .row { margin: 4px 0; }
+  .dur input[type=number] { width: 6em; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+  .dur input[type=time], .dur input[type=datetime-local] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  .dur .d-out { font-size: 13px; margin: 2px 0 0; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 2px 0 0; color: var(--muted); }
+  .testmode { background: var(--err); color: #fff; padding: 6px 12px; border-radius: 6px; margin-top: 10px; }
+  section, .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 16px 0; }
+  .card { margin: 12px 0; }
+  h2 { margin: 0 0 8px; font-size: 18px; }
+  h3 { margin: 0 0 6px; font-size: 16px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  code, .mono { font-family: var(--mono); font-size: 13px; }
+  input[type=text], input[type=password], select, textarea {
+    font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+  }
+  textarea { width: 100%; font-family: var(--mono); font-size: 13px; }
+  input.wide { width: min(100%, 460px); }
+  button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: inherit; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 13px; color: var(--muted); font-weight: 600; }
+  td.mono { word-break: break-all; }
+  tr.removed td { text-decoration: line-through; color: var(--muted); }
+  tr.removed td.keep { text-decoration: none; }
+  tr.default td { background: var(--bg); }
+  .tag { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.new { border-color: var(--ok); color: var(--ok); }
+  .tag.changed { border-color: var(--warn); color: var(--warn); }
+  .tag.warn { border-color: var(--err); color: var(--err); }
+  details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+  details > summary { cursor: pointer; font-weight: 600; }
+  details[open] > summary { margin-bottom: 6px; }
+  .picks label { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+  .picks .hint { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  .msg:empty { display: none; }
+  .msg.err, li.err { color: var(--err); }
+  li.ok::marker { content: "✓  "; color: var(--ok); }
+  li.err::marker { content: "✗  "; color: var(--err); }
+  li.warn { color: var(--warn); }
+  li.warn::marker { content: "!  "; }
+  li.info::marker { content: "•  "; color: var(--muted); }
+  ul.log { padding-left: 22px; margin: 6px 0; }
+  .secretbox { border: 2px solid var(--warn); background: var(--mark); }
+  .secretbox input { font-family: var(--mono); width: min(100%, 520px); }
+  .verdict { font-weight: 700; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.err { color: var(--err); }
+  footer { padding-bottom: 40px; }
+  #status { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--fg); color: var(--bg);
+            padding: 6px 14px; border-radius: 20px; font-size: 14px; box-shadow: 0 2px 10px #0004; }
+  #activity li { font-family: var(--mono); font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="head">
+    <div>
+      <h1>desec-token</h1>
+      <p>See, set and live-test what a deSEC API token may write. Runs entirely in this page: it talks to deSEC directly, and secrets stay in memory.</p>
+    </div>
+    <div id="session" role="timer" hidden>
+      <span id="session-text"></span>
+      <button id="session-stay" type="button">Stay</button>
+    </div>
+  </div>
+  <div id="testmode" class="testmode" hidden></div>
+</header>
+
+<div id="layout">
+<div id="col-main">
+<main id="main">
+  <!-- 1. The admin token -->
+  <section id="connect">
+    <h2>1. Admin token</h2>
+    <form id="connect-form" autocomplete="off">
+      <p>A token with <b>Can manage tokens</b> (deSEC → Token Management), and no policies. Best: a temporary one, deleted when you're done (button at the end of the page).</p>
+      <div class="row">
+        <input id="admin" class="wide" type="password" placeholder="admin token secret" spellcheck="false" autocomplete="off" aria-label="admin token secret">
+        <button class="primary" type="submit">Connect</button>
+      </div>
+    </form>
+    <div id="connected" hidden>
+      <p id="connected-text"></p>
+      <div class="row">
+        <button id="disconnect" type="button">Disconnect (forget the secrets)</button>
+      </div>
+    </div>
+    <p id="connect-msg" class="msg"></p>
+  </section>
+
+  <!-- 2. Pick a token -->
+  <section id="tokens" hidden>
+    <h2>2. Token</h2>
+    <p>Choose a token to see and change what it may write, or make a new one. (Better not to edit the admin token you're using: scoping it takes away its token management.)</p>
+    <table>
+      <thead><tr><th>Name</th><th>Last used</th><th>Usable from</th><th>Notes</th><th></th></tr></thead>
+      <tbody id="token-rows"></tbody>
+    </table>
+    <form id="new-form" class="row" autocomplete="off">
+      <input id="new-name" type="text" placeholder="name for a new token" spellcheck="false" aria-label="name for a new token">
+      <button type="submit">New token</button>
+      <span class="muted small">It's created only when you apply.</span>
+    </form>
+    <p id="tokens-msg" class="msg"></p>
+  </section>
+
+  <!-- 3. The token's rules, settings, apply and test -->
+  <section id="editor" hidden>
+    <div class="row"><button id="back" type="button">← All tokens</button></div>
+    <h2 id="ed-title"></h2>
+    <div id="secret-slot"></div>
+    <ul id="ed-info" class="log"></ul>
+
+    <div class="card">
+      <h3>What it may write</h3>
+      <p class="muted small">The rules that will be on the token, most specific first: deSEC uses the most specific rule that matches a record, and the default rule (last row) for everything else. This table is exactly what gets applied.</p>
+      <table>
+        <thead><tr><th>Write</th><th>Domain</th><th>Name</th><th>Type</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rule-rows"></tbody>
+      </table>
+      <p id="rules-note" class="small"></p>
+
+      <details id="add-acme">
+        <summary>Certificates (ACME DNS-01)</summary>
+        <p class="small">Tick the names this token may get certificates for. Each allows only the TXT record <code>_acme-challenge.NAME</code>, which also covers <code>*.NAME</code>: ticking a domain covers the domain and its wildcard.</p>
+        <div id="acme-picks" class="picks"></div>
+        <form class="row other-form" data-kind="acme" autocomplete="off">
+          <input type="text" class="wide" placeholder="other names, e.g. host.example.com *.lab.example.com" spellcheck="false" aria-label="other names for certificates">
+          <button type="submit">Add</button>
+        </form>
+      </details>
+
+      <details id="add-dyn">
+        <summary>dynDNS (A and AAAA of a name)</summary>
+        <p class="small">Tick the names whose address this token may update.</p>
+        <div id="dyn-picks" class="picks"></div>
+        <form class="row other-form" data-kind="dyndns" autocomplete="off">
+          <input type="text" class="wide" placeholder="other names, e.g. home.example.dedyn.io" spellcheck="false" aria-label="other names for dynDNS">
+          <button type="submit">Add</button>
+        </form>
+      </details>
+
+      <details id="add-custom">
+        <summary>Custom rule</summary>
+        <form id="custom-form" class="row" autocomplete="off">
+          <select id="c-domain" aria-label="domain"></select>
+          <input id="c-name" type="text" placeholder="name: * any, @ domain itself" spellcheck="false" aria-label="record name">
+          <input id="c-type" type="text" list="types" placeholder="type: * any" size="8" spellcheck="false" aria-label="record type">
+          <datalist id="types"><option value="A"><option value="AAAA"><option value="CNAME"><option value="TXT"><option value="MX"><option value="CAA"><option value="SRV"><option value="NS"><option value="HTTPS"></datalist>
+          <select id="c-write" aria-label="allow or deny"><option value="allow">allow</option><option value="deny">deny</option></select>
+          <button type="submit">Add</button>
+        </form>
+        <p class="small muted">A deny rule carves an exception out of a wider allow, e.g. allow <code>example.com/*/*</code> but deny <code>example.com/@/NS</code>.</p>
+      </details>
+
+      <details id="add-zone">
+        <summary>Whole domain (full control)</summary>
+        <p class="small">Every record of the domain: the token can create, change and delete <b>any</b> record there (website A/AAAA, mail MX, verification TXT, everything). If its secret leaks, your site and mail can be redirected. Meant for tools that manage a whole zone (Terraform, external-dns). For certificates use ACME, for a home IP dynDNS, for one name or record type a custom rule.</p>
+        <form id="zone-form" class="row" autocomplete="off">
+          <select id="z-domain" aria-label="domain"></select>
+          <label><input id="z-ack" type="checkbox"> I want full control over this domain</label>
+          <button id="z-add" type="submit" disabled>Add</button>
+        </form>
+      </details>
+      <p id="rules-msg" class="msg"></p>
+    </div>
+
+    <div id="settings-slot"></div>
+    <div class="card" id="settings-card">
+      <h3>Token settings</h3>
+      <div class="row">
+        <label for="s-subnets"><b>Usable from</b> <span class="muted small">(IP addresses or networks, one per line; empty = anywhere)</span></label>
+      </div>
+      <textarea id="s-subnets" rows="2" spellcheck="false" placeholder="e.g. 192.0.2.10/32"></textarea>
+      <p class="muted small">The second lock: a stolen secret is useless from anywhere else.</p>
+      <div class="dur" id="d-age">
+        <b>Expires</b> <span class="muted small">(max age: counts from when the token was created)</span>
+        <div class="row">
+          <select class="d-mode" aria-label="max age">
+            <option value="never">never</option><option value="period">after a number of days</option><option value="date">on a date</option>
+          </select>
+          <span class="d-period"><input class="d-days" type="number" min="0" max="36500" aria-label="days"> days +
+            <input class="d-time" type="time" step="60" aria-label="hours and minutes"></span>
+          <span class="d-date"><input class="d-when" type="datetime-local" aria-label="date"></span>
+        </div>
+        <p class="d-out muted"></p>
+      </div>
+      <div class="dur" id="d-unused">
+        <b>Expires when unused for</b> <span class="muted small">(counts from its last use, so there's no fixed date)</span>
+        <div class="row">
+          <select class="d-mode" aria-label="unused period">
+            <option value="never">never</option><option value="period">a number of days</option>
+          </select>
+          <span class="d-period"><input class="d-days" type="number" min="0" max="36500" aria-label="days"> days +
+            <input class="d-time" type="time" step="60" aria-label="hours and minutes"></span>
+        </div>
+        <p class="d-out muted"></p>
+      </div>
+      <div class="row"><label><input id="s-create" type="checkbox"> may create domains</label></div>
+      <div class="row"><label><input id="s-delete" type="checkbox"> may delete domains</label></div>
+      <div class="row"><label><input id="s-auto" type="checkbox"> auto policy <span class="muted small">(domains it creates get a rule allowing it to write them; needs the default rule to deny)</span></label></div>
+      <div class="row"><label><input id="s-manage" type="checkbox"> may manage tokens <span class="tag warn">policies don't restrict this: it can remove its own rules</span></label></div>
+    </div>
+
+    <div class="card">
+      <h3>Apply</h3>
+      <p id="pending" class="small"></p>
+      <div class="row"><button id="review" class="primary" type="button">Review changes…</button></div>
+      <div id="review-box" hidden>
+        <ul id="review-list" class="log"></ul>
+        <div class="row">
+          <button id="apply" class="primary" type="button">Apply these changes</button>
+          <button id="review-cancel" type="button">Back</button>
+        </div>
+      </div>
+      <ul id="apply-log" class="log"></ul>
+      <p id="apply-msg" class="msg"></p>
+    </div>
+
+    <div class="card">
+      <h3>Test with the token's own secret</h3>
+      <p class="small">Proof instead of trust: for every rule, and a random name in every domain, it tries a harmless test record and expects exactly what deSEC's matching says. Test records are created and deleted again; records that already exist are never touched. It goes slowly, to stay inside deSEC's rate limits.</p>
+      <form id="test-form" autocomplete="off">
+        <div id="test-secret-row">
+          <p class="small">deSEC shows a token's secret only once, when the token is created, so it can't be read back: paste it from where you saved it. Don't have it? Skip the test (or make a new token).</p>
+          <div class="row"><input id="test-secret" class="wide" type="password" placeholder="secret of this token" spellcheck="false" autocomplete="off" aria-label="secret of this token"></div>
+        </div>
+        <p id="test-using" class="small" hidden>Using the secret of the token just created.</p>
+        <div class="row"><button id="run-test" type="submit">Run test</button></div>
+      </form>
+      <ul id="test-log" class="log"></ul>
+      <p id="test-verdict" class="verdict"></p>
+      <p id="test-msg" class="msg"></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <section id="finish" hidden>
+    <h2>When you're done</h2>
+    <p>If the admin token was only for this, delete it. This page then can't change tokens any more.</p>
+    <div class="row"><button id="revoke" class="danger" type="button">Delete the admin token</button></div>
+    <p id="finish-msg" class="msg"></p>
+  </section>
+  <div id="activity-slot"></div>
+  <details id="activity-box" class="card" open>
+    <summary>Activity (every request to deSEC)</summary>
+    <ul id="activity" class="log"></ul>
+  </details>
+  <p class="muted small">deSEC docs: <a href="https://desec.readthedocs.io/en/latest/auth/tokens.html" rel="noreferrer" target="_blank">tokens and policies</a> · <a href="https://desec.readthedocs.io/en/latest/rate-limits.html" rel="noreferrer" target="_blank">rate limits</a></p>
+</footer>
+</div>
+<aside id="side">
+  <div id="side-settings"></div>
+  <div id="side-activity"></div>
+</aside>
+</div>
+<div id="status" role="status" hidden></div>
+
+<script>
+"use strict";
+// ==== core ====================================================================
+// Everything that talks to deSEC or decides anything, with no DOM: the page
+// below calls it, and test/web.test.mjs runs it in Node against the mock.
+const Core = (() => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const SECRET_RE = /^[A-Za-z0-9_-]{20,64}$/;
+  // A record name inside a zone: labels of letters, digits, _ and -, dots
+  // between them, optionally starting with "*." (a wildcard record).
+  const SUB_RE = /^(\*\.)?[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$/;
+  const DUR_RE = /^(\d+ )?(\d+:)?(\d+:)?\d+(\.\d+)?$/;      // deSEC durations, "DD HH:MM:SS"
+  const NET_RE = /^[0-9A-Fa-f:.]+(\/\d{1,3})?$/;
+  const RATE_MAX_WAIT = 300;     // s: a longer 429 wait stops instead of waiting
+  const PACE_MS = 600;           // between RRset writes: below 2/s per domain
+  // Harmless values for test records (documentation addresses, RFC 5737/3849).
+  const TEST_VALUES = { TXT: '"desec-token test"', A: "192.0.2.1", AAAA: "2001:db8::1" };
+
+  class UserError extends Error {}
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // --- Secrets ---------------------------------------------------------------
+  // Strip stray whitespace (pasting adds some), refuse a token ID (the common
+  // mix-up: the web interface lists IDs, the secret is shown only once).
+  function cleanSecret(v) {
+    v = String(v ?? "").replace(/\s+/g, "");
+    if (!v) throw new UserError("Nothing was pasted.");
+    if (UUID_RE.test(v)) throw new UserError("That's a token ID (UUID), not its secret. The secret is shown only once, when the token is created.");
+    if (!SECRET_RE.test(v)) throw new UserError(`Got ${v.length} characters, which doesn't look like a deSEC secret.`);
+    return v;
+  }
+  const secretTail = v => `${v.length} characters ending …${v.slice(-4)}`;
+
+  // --- API --------------------------------------------------------------------
+  // makeClient: call(METHOD, PATH, SECRET, BODY) -> {status, data}. A 429 is
+  // waited out (up to 5 tries): the browser hides Retry-After from pages, so
+  // the wait comes from deSEC's message ("Expected available in N seconds").
+  // Longer than RATE_MAX_WAIT: stop, and say how long.
+  function makeClient({ base, onLog = () => {}, onWait = s => sleep(s * 1000) }) {
+    return async function call(method, path, secret, body) {
+      for (let attempt = 1; ; attempt++) {
+        const headers = { Authorization: `Token ${secret}`, Accept: "application/json" };
+        if (body !== undefined) headers["Content-Type"] = "application/json";
+        let res;
+        try {
+          res = await fetch(base + path, {
+            method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+            cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+          });
+        } catch (e) {
+          onLog(method, path, "no answer");
+          throw new UserError(`Can't reach deSEC (${e.message}). Offline, or blocked by a firewall or a browser extension?`);
+        }
+        const text = await res.text();
+        let data = null;
+        if (text) { try { data = JSON.parse(text); } catch { data = text; } }
+        onLog(method, path, res.status);
+        if (res.status === 429 && attempt <= 5) {
+          const msg = data && typeof data === "object" ? String(data.detail ?? "") : String(data ?? "");
+          const m = /(\d+)\s*seconds?/i.exec(msg);
+          const wait = Number(res.headers.get("Retry-After")) || (m ? Number(m[1]) : 5);
+          if (wait > RATE_MAX_WAIT) {
+            throw new UserError(`deSEC's rate limit asks to wait ${Math.ceil(wait / 60)} min. Nothing more was sent: try again later (applying again continues where it stopped).`);
+          }
+          await onWait(wait + 1);
+          continue;
+        }
+        return { status: res.status, data };
+      }
+    };
+  }
+  // detail: deSEC's error message, for error texts (300 chars max).
+  function detail(r) {
+    const d = r.data && typeof r.data === "object" ? (r.data.detail ?? JSON.stringify(r.data)) : (r.data ?? "");
+    return String(d).slice(0, 300);
+  }
+  function expect(r, code, what) {
+    if (r.status !== code) throw new UserError(`${what} failed (${r.status}): ${detail(r)}`);
+    return r.data;
+  }
+
+  // --- Policies ------------------------------------------------------------------
+  // A rule is a policy: {domain, subname, type, perm_write}; null = any.
+  const isDefault = p => p.domain === null && p.subname === null && p.type === null;
+  const sameKey = (a, b) => a.domain === b.domain && a.subname === b.subname && a.type === b.type;
+  const subDisp = s => (s === null ? "*" : s === "" ? "@" : s);
+  const label = p => `${p.domain ?? "*"}/${subDisp(p.subname)}/${p.type ?? "*"}`;
+  const words = p => `${p.perm_write ? "allow" : "deny"} ${label(p)}`;
+  const strip = p => ({ domain: p.domain, subname: p.subname, type: p.type, perm_write: p.perm_write });
+
+  // allowed: deSEC's matching. No policies = everything writable; otherwise
+  // the most specific match in this order decides, the default (*,*,*) last.
+  function allowed(pols, d, s, t) {
+    if (!pols.length) return true;
+    const order = [[d, s, t], [d, s, null], [d, null, t], [d, null, null], [null, s, t], [null, s, null], [null, null, t], [null, null, null]];
+    for (const [kd, ks, kt] of order) {
+      const p = pols.find(p => p.domain === kd && p.subname === ks && p.type === kt);
+      if (p) return p.perm_write;
+    }
+    return false;
+  }
+  // sortRules: most specific first, as deSEC matches (then alphabetical).
+  function sortRules(rules) {
+    const k = p => [p.domain === null, p.subname === null, p.type === null, p.domain ?? "", p.subname ?? "", p.type ?? ""];
+    return [...rules].sort((a, b) => {
+      const x = k(a), y = k(b);
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+      return 0;
+    });
+  }
+  // addRule: the same rule twice is fine; allow AND deny for one key isn't.
+  function addRule(rules, r) {
+    if (isDefault(r)) throw new UserError("*/*/* is the default rule: set it in its own row (the last one).");
+    const same = rules.find(x => sameKey(x, r));
+    if (same) {
+      if (same.perm_write !== r.perm_write) throw new UserError(`${label(r)} is already a${same.perm_write ? "n allow" : " deny"} rule; change it in its row.`);
+      return rules;
+    }
+    return sortRules([...rules, strip(r)]);
+  }
+  const removeRule = (rules, r) => rules.filter(x => !sameKey(x, r));
+  const hasRule = (rules, d, s, t, w) => rules.some(x => x.domain === d && x.subname === s && x.type === t && x.perm_write === w);
+
+  // splitName: a full name -> {zone, sub}: the longest account domain it ends
+  // in (so sub.example.com goes to sub.example.com, if that's a domain too).
+  function splitName(name, domains) {
+    const n = String(name).trim().toLowerCase().replace(/\.$/, "");
+    let best = "";
+    for (const d of domains) if ((n === d || n.endsWith("." + d)) && d.length > best.length) best = d;
+    if (!best) throw new UserError(`'${name}' isn't in any domain of this account (${domains.join(", ")}).`);
+    const sub = n === best ? "" : n.slice(0, -(best.length + 1));
+    if (sub && !(SUB_RE.test(sub) && !sub.includes(".."))) throw new UserError(`'${name}' is not a valid name.`);
+    return { zone: best, sub };
+  }
+  // acmeRule: *.example.com -> example.com / _acme-challenge / TXT (a
+  // wildcard certificate uses the same record as the bare name).
+  function acmeRule(name, domains) {
+    const n = String(name).trim().toLowerCase().replace(/^\*\./, "");
+    const { zone, sub } = splitName(n, domains);
+    const s = sub === "_acme-challenge" ? "" : sub.replace(/^_acme-challenge\./, "");   // prefix typed already
+    if (s.startsWith("*.") || s.includes("*")) throw new UserError(`'${name}': only a leading *. makes sense for ACME.`);
+    return { domain: zone, subname: "_acme-challenge" + (s ? "." + s : ""), type: "TXT", perm_write: true };
+  }
+  function dyndnsRules(name, domains) {
+    const { zone, sub } = splitName(name, domains);
+    return ["A", "AAAA"].map(type => ({ domain: zone, subname: sub, type, perm_write: true }));
+  }
+  // customRule: DOMAIN ("" or * = any) / NAME ("" or * = any, @ = apex) / TYPE.
+  function customRule(d, s, t, write, domains) {
+    d = String(d ?? "").trim().toLowerCase().replace(/\.$/, "");
+    s = String(s ?? "").trim().toLowerCase();
+    t = String(t ?? "").trim().toUpperCase();
+    const r = { domain: null, subname: null, type: null, perm_write: !!write };
+    if (d && d !== "*") {
+      if (!domains.includes(d)) throw new UserError(`'${d}' is not in this deSEC account.`);
+      r.domain = d;
+    }
+    if (s === "@") r.subname = "";
+    else if (s && s !== "*") {
+      if (!(SUB_RE.test(s) && !s.includes(".."))) throw new UserError(`'${s}' is not a valid record name.`);
+      r.subname = s;
+    }
+    if (t && t !== "*") {
+      if (!/^[A-Z0-9]+$/.test(t)) throw new UserError(`'${t}' is not a record type.`);
+      r.type = t;
+    }
+    if (isDefault(r)) throw new UserError("*/*/* is the default rule: set it in its own row (the last one).");
+    return r;
+  }
+
+  // --- Token settings ---------------------------------------------------------------
+  // readSettings: form values -> what the token should have (throws on typos).
+  function readSettings({ subnets, maxAge, maxUnused, create, del, manage, auto }) {
+    const nets = String(subnets ?? "").split(/[\s,]+/).filter(Boolean);
+    for (const n of nets) if (!NET_RE.test(n)) throw new UserError(`'${n}' doesn't look like an IP address or network.`);
+    const dur = (v, what) => {
+      v = String(v ?? "").trim();
+      if (!v || v === "none") return null;
+      if (!DUR_RE.test(v)) throw new UserError(`${what}: '${v}' isn't deSEC's format DD HH:MM:SS (e.g. 90 00:00:00).`);
+      return v;
+    };
+    return {
+      allowed_subnets: nets.length ? nets : ["0.0.0.0/0", "::/0"],
+      max_age: dur(maxAge, "Max age"), max_unused_period: dur(maxUnused, "Expires when unused"),
+      perm_create_domain: !!create, perm_delete_domain: !!del, perm_manage_tokens: !!manage, auto_policy: !!auto,
+    };
+  }
+  // Durations: deSEC (Django) writes them "D HH:MM:SS", and leaves the days
+  // out under one day ("00:30:00"). parseDuration -> seconds (null = none),
+  // formatDuration(seconds) -> "D HH:MM:SS", which deSEC accepts.
+  function parseDuration(v) {
+    if (v === null || v === undefined || String(v).trim() === "" || v === "none") return null;
+    const str = String(v).trim();
+    if (!DUR_RE.test(str)) throw new UserError(`'${str}' isn't deSEC's duration format DD HH:MM:SS.`);
+    const [days, time] = str.includes(" ") ? str.split(" ") : ["0", str];
+    const [sec, min = "0", hours = "0"] = time.split(":").reverse();
+    return Number(days) * 86400 + Number(hours) * 3600 + Number(min) * 60 + Math.floor(Number(sec));
+  }
+  function formatDuration(secs) {
+    secs = Math.floor(secs);
+    const pad = n => String(n).padStart(2, "0");
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60), s = secs % 60;
+    return `${d} ${pad(h)}:${pad(m)}:${pad(s)}`;
+  }
+  // settingsPatch: what differs on an existing token (auto_policy apart: it
+  // can only go on once the default rule exists, see apply).
+  function settingsPatch(tok, want) {
+    const p = {};
+    for (const k of ["perm_create_domain", "perm_delete_domain", "perm_manage_tokens"]) if (!!tok[k] !== want[k]) p[k] = want[k];
+    const a = [...(tok.allowed_subnets ?? [])].sort().join(), b = [...want.allowed_subnets].sort().join();
+    if (a !== b) p.allowed_subnets = want.allowed_subnets;
+    for (const k of ["max_age", "max_unused_period"]) if (parseDuration(tok[k]) !== parseDuration(want[k])) p[k] = want[k];
+    return p;
+  }
+
+  // --- Plan and apply ------------------------------------------------------------------
+  // diffPolicies: the operations that turn CURRENT into RULES + the default.
+  function diffPolicies(current, rules, defaultWrite) {
+    const ops = [];
+    const def = current.find(isDefault);
+    const dw = defaultWrite ? "allow" : "deny";
+    if (!def) ops.push({ op: "post", body: { domain: null, subname: null, type: null, perm_write: defaultWrite }, text: `add the default rule: ${dw} everything else` });
+    else if (def.perm_write !== defaultWrite) ops.push({ op: "patch", id: def.id, body: { perm_write: defaultWrite }, text: `default rule: now ${dw} everything else` });
+    for (const r of rules) {
+      const cur = current.find(p => sameKey(p, r));
+      if (!cur) ops.push({ op: "post", body: strip(r), text: `add: ${words(r)}` });
+      else if (cur.perm_write !== r.perm_write) ops.push({ op: "patch", id: cur.id, body: { perm_write: r.perm_write }, text: `change: ${words(r)} (was the opposite)` });
+    }
+    for (const p of current) {
+      if (!isDefault(p) && !rules.some(r => sameKey(r, p))) ops.push({ op: "delete", id: p.id, text: `remove: ${words(p)}` });
+    }
+    return ops;
+  }
+  // plan: everything apply would do, in words (for the review).
+  function plan({ tok, name, want, current, rules, defaultWrite }) {
+    const out = [];
+    if (!tok) out.push(`create the token '${name}'`);
+    else {
+      const p = settingsPatch(tok, want);
+      for (const [k, v] of Object.entries(p)) out.push(`setting ${k}: ${JSON.stringify(v)}`);
+    }
+    for (const o of diffPolicies(tok ? current : [], rules, defaultWrite)) out.push(o.text);
+    if (want.auto_policy !== !!tok?.auto_policy && tok) out.push(`auto policy ${want.auto_policy ? "on" : "off"}`);
+    return out;
+  }
+  // apply: make the token so. progress(kind, text). Returns {id, secret}
+  // (secret only for a token created here). A new token has FULL power until
+  // its default rule exists: if we fail before that, it's deleted again. If
+  // we fail later, the error carries .id and .secret, so the secret is never
+  // lost (deSEC shows it only once).
+  async function apply(call, admin, { tok, name, want, rules, defaultWrite }, progress = () => {}) {
+    if (want.auto_policy && defaultWrite) throw new UserError("Auto policy needs the default rule to deny.");
+    let id = tok?.id ?? null, secret = null, guarded = false;
+    if (!id) {
+      const body = { name, perm_create_domain: want.perm_create_domain, perm_delete_domain: want.perm_delete_domain,
+                     perm_manage_tokens: want.perm_manage_tokens, allowed_subnets: want.allowed_subnets };
+      if (want.max_age) body.max_age = want.max_age;
+      if (want.max_unused_period) body.max_unused_period = want.max_unused_period;
+      if (want.auto_policy) body.auto_policy = true;   // deSEC then adds a deny default itself
+      const data = expect(await call("POST", "/auth/tokens/", admin, body), 201, "Creating the token");
+      id = data.id; secret = data.token; guarded = true;
+      progress("ok", `token '${name}' created`);
+    } else {
+      const p = settingsPatch(tok, want);
+      if (Object.keys(p).length) {
+        expect(await call("PATCH", `/auth/tokens/${id}/`, admin, p), 200, "Changing the token's settings");
+        progress("ok", `settings changed: ${Object.keys(p).join(", ")}`);
+      } else progress("ok", "settings already as wanted");
+    }
+    try {
+      const current = expect(await call("GET", `/auth/tokens/${id}/policies/rrsets/`, admin), 200, "Reading its policies");
+      const ops = diffPolicies(current, rules, defaultWrite);
+      if (!ops.length) progress("ok", "rules already as wanted");
+      for (const o of ops) {
+        const path = `/auth/tokens/${id}/policies/rrsets/` + (o.id ? `${o.id}/` : "");
+        if (o.op === "post") expect(await call("POST", path, admin, o.body), 201, o.text);
+        else if (o.op === "patch") expect(await call("PATCH", path, admin, o.body), 200, o.text);
+        else expect(await call("DELETE", path, admin), 204, o.text);
+        progress("ok", o.text);
+        if (o.op !== "delete" && o.body.domain === null && o.body.subname === null && o.body.type === null) guarded = false;
+      }
+      guarded = false;                                  // a default rule exists now (it did, or we added it)
+      if (tok && want.auto_policy !== !!tok.auto_policy) {
+        expect(await call("PATCH", `/auth/tokens/${id}/`, admin, { auto_policy: want.auto_policy }), 200, "Switching auto policy");
+        progress("ok", `auto policy ${want.auto_policy ? "on" : "off"}`);
+      }
+    } catch (e) {
+      if (guarded) {
+        await call("DELETE", `/auth/tokens/${id}/`, admin).catch(() => {});
+        e.message += " The new token was deleted again: without its default rule it had full power.";
+        secret = null;
+      } else if (secret) {
+        e.message += " The token was created and keeps its rules so far: save its secret below.";
+      }
+      e.id = id; e.secret = secret;
+      throw e;
+    }
+    return { id, secret };
+  }
+
+  // --- Reading ------------------------------------------------------------------------
+  async function connect(call, secret) {
+    secret = cleanSecret(secret);
+    const r = await call("GET", "/auth/tokens/", secret);
+    if (r.status === 401) throw new UserError(`deSEC doesn't know this secret (401). Got ${secretTail(secret)}.`);
+    if (r.status === 403) throw new UserError("This token can't manage tokens (403). Use one with \"Can manage tokens\" and no policies.");
+    const tokens = expect(r, 200, "Listing the tokens");
+    const domains = expect(await call("GET", "/domains/", secret), 200, "Listing the domains")
+      .map(d => ({ name: d.name, minimum_ttl: d.minimum_ttl ?? 3600 }));
+    return { secret, tokens, domains };
+  }
+  async function loadToken(call, admin, id) {
+    const tok = expect(await call("GET", `/auth/tokens/${id}/`, admin), 200, "Reading the token");
+    const policies = expect(await call("GET", `/auth/tokens/${id}/policies/rrsets/`, admin), 200, "Reading its policies");
+    return { tok, policies };
+  }
+  // readNames: host names that already have records, so the ACME and dynDNS
+  // lists can offer them. One read per domain (deSEC's cheap DNS reads),
+  // skipped above 10 domains. {domain: [{sub, addr}]}, addr = has A/AAAA.
+  async function readNames(call, admin, domains) {
+    const out = {};
+    if (domains.length > 10) return out;
+    for (const d of domains) {
+      const r = await call("GET", `/domains/${encodeURIComponent(d)}/rrsets/`, admin);
+      if (r.status !== 200 || !Array.isArray(r.data)) continue;
+      const m = new Map();
+      for (const rr of r.data) {
+        if (!["A", "AAAA", "CNAME"].includes(rr.type) || !rr.subname || /^[_*]/.test(rr.subname)) continue;
+        m.set(rr.subname, (m.get(rr.subname) ?? false) || rr.type !== "CNAME");
+      }
+      out[d] = [...m].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 40).map(([sub, addr]) => ({ sub, addr }));
+    }
+    return out;
+  }
+  async function revokeAdmin(call, admin) {
+    expect(await call("POST", "/auth/logout/", admin), 204, "Deleting the admin token");
+  }
+
+  // --- Test -------------------------------------------------------------------------------
+  // runTest: from the token's policies, test cases: one per policy (a random
+  // name for "any name", TXT for "any type", the first listed domain for "any
+  // domain"), plus a random name in EVERY domain. "Should" comes from
+  // allowed(). With the token's own secret: existing records are skipped;
+  // should-allow ones are created in ONE request per domain and deleted in
+  // one (rate limits); should-deny ones are tried one by one and must get 403
+  // (one that slips through is deleted again with the admin token).
+  // out(kind, text). Returns {tested, failed}.
+  async function runTest(call, admin, { id, secret, domains, wait = sleep }, out = () => {}) {
+    secret = cleanSecret(secret);
+    const names = domains.map(d => d.name);
+    const ttl = Object.fromEntries(domains.map(d => [d.name, d.minimum_ttl]));
+    const before = expect(await call("GET", `/auth/tokens/${id}/`, admin), 200, "Reading the token").last_used ?? "";
+    const chk = await call("GET", "/domains/", secret);
+    if (chk.status === 401) throw new UserError(`deSEC doesn't know this secret (401). Got ${secretTail(secret)}.`);
+    await wait(1000);
+    const after = expect(await call("GET", `/auth/tokens/${id}/`, admin), 200, "Reading the token").last_used ?? "";
+    if (after && after !== before) out("ok", "the secret belongs to this token (its last-used time moved)");
+    else out("warn", "couldn't confirm the secret belongs to this token (its last-used time didn't move); a wrong one fails the test");
+    const pols = expect(await call("GET", `/auth/tokens/${id}/policies/rrsets/`, admin), 200, "Reading its policies");
+
+    const rand = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join("");
+    const first = pols.find(p => p.domain !== null)?.domain ?? names[0];
+    const cases = [];
+    const push = c => { if (!cases.some(x => sameKey(x, c))) cases.push(c); };
+    for (const p of pols) if (!isDefault(p)) push({ domain: p.domain ?? first, subname: p.subname ?? `desec-token-test-${rand}`, type: p.type ?? "TXT" });
+    for (const d of names) push({ domain: d, subname: `desec-token-probe-${rand}`, type: "TXT" });
+
+    const show = c => `${c.type} ${c.subname ? c.subname + "." : ""}${c.domain}`;
+    const rrPath = c => `/domains/${c.domain}/rrsets/${c.subname === "" ? "@" : c.subname}/${c.type}/`;
+    let tested = 0, failed = 0;
+    const bulk = new Map();      // domain -> [{case, rec}]
+    for (const c of cases) {
+      const v = TEST_VALUES[c.type];
+      if (!v) { out("info", `${show(c)}: no harmless test value for ${c.type}; not tested`); continue; }
+      if ((await call("GET", rrPath(c), secret)).status === 200) { out("warn", `${show(c)} exists already: not touched, so not tested`); continue; }
+      const rec = { subname: c.subname, type: c.type, ttl: ttl[c.domain] ?? 3600, records: [v] };
+      if (allowed(pols, c.domain, c.subname, c.type)) {
+        if (!bulk.has(c.domain)) bulk.set(c.domain, []);
+        bulk.get(c.domain).push({ c, rec });
+        continue;
+      }
+      await wait(PACE_MS);
+      const r = await call("POST", `/domains/${c.domain}/rrsets/`, secret, rec);
+      tested++;
+      if (r.status === 403) out("ok", `refused as it should: ${show(c)} (403)`);
+      else {
+        failed++;
+        out("err", `NOT refused: ${show(c)} (${r.status}): the policies don't do what they say`);
+        if (r.status === 201) { await wait(PACE_MS); await call("DELETE", rrPath(c), admin).catch(() => {}); }
+      }
+    }
+    for (const [d, items] of bulk) {
+      await wait(PACE_MS);
+      const r = await call("POST", `/domains/${d}/rrsets/`, secret, items.map(i => i.rec));
+      if (r.status === 201) {
+        for (const i of items) { out("ok", `may write ${show(i.c)}`); tested++; }
+        await wait(PACE_MS);
+        const del = await call("PATCH", `/domains/${d}/rrsets/`, secret, items.map(i => ({ subname: i.rec.subname, type: i.rec.type, records: [] })));
+        if (del.status === 200) out("ok", `may delete them again (${d})`);
+        else {
+          failed++;
+          out("err", `wrote test records in ${d} but couldn't delete them (${del.status}: ${detail(del)}); delete them in deSEC's web interface: ${items.map(i => show(i.c)).join(", ")}`);
+        }
+        continue;
+      }
+      out("warn", `bulk write in ${d} refused (${r.status}); trying one by one to find which`);
+      for (const i of items) {
+        await wait(PACE_MS);
+        const one = await call("POST", `/domains/${d}/rrsets/`, secret, i.rec);
+        tested++;
+        if (one.status === 201) {
+          out("ok", `may write ${show(i.c)}`);
+          await wait(PACE_MS);
+          const del = await call("DELETE", rrPath(i.c), secret);
+          if (del.status !== 204) { failed++; out("err", `created ${show(i.c)} but couldn't delete it (${del.status}); delete it in deSEC's web interface`); }
+        } else { failed++; out("err", `can't write ${show(i.c)} (${one.status}): ${detail(one)}`); }
+      }
+    }
+    if (!tested) out("warn", "nothing could be tested");
+    return { tested, failed };
+  }
+
+  return {
+    UserError, cleanSecret, secretTail, makeClient, detail,
+    isDefault, sameKey, subDisp, label, words, allowed, sortRules, addRule, removeRule, hasRule,
+    splitName, acmeRule, dyndnsRules, customRule, readSettings, settingsPatch, parseDuration, formatDuration, diffPolicies, plan,
+    apply, connect, loadToken, readNames, revokeAdmin, runTest,
+  };
+})();
+// ==== /core ===================================================================
+
+// ==== page ====================================================================
+// Builds and updates the page. State lives in S; secrets only here, in memory.
+(() => {
+  if (typeof document === "undefined") return;     // Node (the tests) stops here
+  const $ = id => document.getElementById(id);
+
+  // The API: deSEC, or (for the offline test mock only) ?api=http://127.0.0.1:PORT/api/v1.
+  let base = "https://desec.io/api/v1";
+  const asked = new URLSearchParams(location.search).get("api");
+  if (asked && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/api\/v1\/?$/.test(asked)) {
+    base = asked.replace(/\/$/, "");
+    $("testmode").hidden = false;
+    $("testmode").textContent = `TEST MODE: talking to ${base}, not deSEC.`;
+  }
+
+  const S = {
+    admin: null, tokens: [], domains: [], names: null,
+    tok: null, name: "", current: [], rules: [], defaultWrite: false,
+    newSecret: null,       // shown in the secret box until "I've saved it"
+    testSecret: null,      // a new token's secret, kept for the test
+  };
+  const domainNames = () => S.domains.map(d => d.name);
+
+  // h(tag, props, ...children): an element. Strings become TEXT nodes, so
+  // nothing from deSEC is ever parsed as HTML.
+  function h(tag, props = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props ?? {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (typeof v === "boolean") el[k] = v;
+      else el.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+    return el;
+  }
+  const say = (el, text, err = false) => { el.textContent = text ?? ""; el.classList.toggle("err", !!err); };
+  const li = (kind, text) => h("li", { class: kind }, text);
+
+  // Activity log and status bubble.
+  function onLog(method, path, status) {
+    const t = new Date().toTimeString().slice(0, 8);
+    const list = $("activity");
+    list.prepend(h("li", {}, `${t}  ${method} ${path} → ${status}`));
+    while (list.children.length > 300) list.lastChild.remove();
+  }
+  function status(text) { $("status").hidden = !text; $("status").textContent = text ?? ""; }
+  async function onWait(seconds) {
+    for (let s = seconds; s > 0; s--) { status(`deSEC rate limit: waiting ${s}s…`); await new Promise(r => setTimeout(r, 1000)); }
+    status("Working…");
+  }
+  const call = Core.makeClient({ base, onLog, onWait });
+
+  // busy(text, fn, msgEl): run fn with the page locked; errors go to msgEl.
+  let working = 0;          // >0 while busy: the session timer waits
+  async function busy(text, fn, msgEl) {
+    working++; $("main").inert = true; $("side").inert = true; status(text);
+    if (msgEl) say(msgEl, "");
+    try { return await fn(); }
+    catch (e) {
+      if (msgEl) say(msgEl, e instanceof Core.UserError || e.id ? e.message : `Unexpected error: ${e.message}`, true);
+      else throw e;
+    } finally { working--; $("main").inert = false; $("side").inert = false; status(""); lastActive = Date.now(); }
+  }
+
+  // --- Expiry pickers -----------------------------------------------------------------
+  // deSEC wants a duration ("D HH:MM:SS"). The page asks for days and a time,
+  // or (max age only) a date, which becomes the time from the token's
+  // creation (now, for a new token) to that date. The line below each picker
+  // shows the value that will be sent, and for max age the date it means.
+  const localInput = ms => new Date(ms - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const human = ms => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  function picker(el, what, withDate) {
+    const q = c => el.querySelector(c);
+    let base = null;                                   // creation time (ms) of the token, null = now
+    const from = () => base ?? Date.now();
+    function get() {
+      const mode = q(".d-mode").value;
+      if (mode === "never") return null;
+      let secs;
+      if (mode === "period") {
+        const days = Number(q(".d-days").value || 0);
+        const [h = 0, m = 0, sec = 0] = (q(".d-time").value || "00:00").split(":").map(Number);
+        if (!Number.isInteger(days) || days < 0) throw new Core.UserError(`${what}: days must be a whole number.`);
+        secs = days * 86400 + h * 3600 + m * 60 + sec;
+      } else {
+        const t = Date.parse(q(".d-when").value);
+        if (Number.isNaN(t)) throw new Core.UserError(`${what}: pick a date.`);
+        secs = Math.floor((t - from()) / 1000);
+        if (secs <= 0) throw new Core.UserError(`${what}: that date is before ${base ? "the token was created" : "now"}.`);
+      }
+      if (secs <= 0) throw new Core.UserError(`${what}: pick more than zero, or "never".`);
+      return Core.formatDuration(secs);
+    }
+    function show() {
+      const mode = q(".d-mode").value;
+      q(".d-period").hidden = mode !== "period";
+      if (withDate) q(".d-date").hidden = mode !== "date";
+      let text;
+      try {
+        const v = get();
+        text = v === null ? "never expires" : `sent to deSEC as ${v}` +
+          (withDate ? ` · expires ${human(from() + Core.parseDuration(v) * 1000)}${base ? "" : " (if created now)"}` : "");
+      } catch (e) { text = e.message; }
+      q(".d-out").textContent = text;
+      q(".d-out").classList.toggle("err", text.startsWith(what));
+      renderPending();
+    }
+    // set(VALUE, CREATED_MS): show deSEC's value (null = never).
+    function set(v, created = null) {
+      base = created;
+      const secs = Core.parseDuration(v);
+      q(".d-mode").value = secs === null ? "never" : "period";
+      const n = secs ?? 90 * 86400;                   // a sensible starting point: 90 days
+      q(".d-days").value = Math.floor(n / 86400);
+      const rest = n % 86400, pad = x => String(x).padStart(2, "0");
+      const hhmm = `${pad(Math.floor(rest / 3600))}:${pad(Math.floor(rest % 3600 / 60))}`;
+      q(".d-time").step = rest % 60 ? 1 : 60;          // show seconds only when there are some
+      q(".d-time").value = rest % 60 ? `${hhmm}:${pad(rest % 60)}` : hhmm;
+      if (withDate) q(".d-when").value = localInput(from() + n * 1000);
+      show();
+    }
+    for (const c of [".d-mode", ".d-days", ".d-time", ".d-when"]) q(c)?.addEventListener("input", show);
+    return { get, set };
+  }
+  const agePick = picker($("d-age"), "Expires", true);
+  const unusedPick = picker($("d-unused"), "Expires when unused", false);
+
+  // --- Layout: settings and activity on the right on wide screens -----------------
+  const wide = matchMedia("(min-width: 1200px)");
+  function place() {
+    (wide.matches ? $("side-settings") : $("settings-slot")).append($("settings-card"));
+    (wide.matches ? $("side-activity") : $("activity-slot")).append($("activity-box"));
+    $("settings-card").hidden = $("editor").hidden;    // settings belong to the open token
+  }
+  wide.addEventListener("change", place);
+  place();
+
+  // --- Session timer -----------------------------------------------------------------
+  // Like deSEC's own web interface: after IDLE_MS without activity, forget
+  // the secrets (by reloading the page). It waits while something is running
+  // or while a new token's secret is on screen (it must not be lost).
+  const IDLE_MS = 15 * 60 * 1000;
+  let lastActive = Date.now();
+  for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true });
+  $("session-stay").addEventListener("click", () => { lastActive = Date.now(); tick(); });
+  function tick() {
+    $("session").hidden = !S.admin;
+    if (!S.admin) return;
+    if (working || S.newSecret) {
+      lastActive = Date.now();
+      $("session-text").textContent = S.newSecret ? "Session timer paused: save the new secret first" : "Session timer paused while working";
+      $("session").classList.remove("low");
+      return;
+    }
+    const left = IDLE_MS - (Date.now() - lastActive);
+    if (left <= 0) {
+      S.admin = S.testSecret = null;
+      location.hash = "timed-out";
+      location.reload();
+      return;
+    }
+    const m = Math.floor(left / 60000), sec = Math.floor(left % 60000 / 1000);
+    $("session-text").replaceChildren("Forgets the secrets in ", h("b", {}, `${m}:${String(sec).padStart(2, "0")}`));
+    $("session").classList.toggle("low", left < 60000);
+  }
+  setInterval(tick, 1000);
+  if (location.hash === "#timed-out") {
+    history.replaceState(null, "", location.pathname + location.search);
+    say($("connect-msg"), `The session ended after ${IDLE_MS / 60000} minutes without activity: the secrets were forgotten. Connect again to go on.`);
+  }
+
+  // --- 1. Connect -----------------------------------------------------------------
+  $("connect-form").addEventListener("submit", ev => {
+    ev.preventDefault();
+    busy("Checking the admin token…", async () => {
+      const r = await Core.connect(call, $("admin").value);
+      $("admin").value = "";
+      Object.assign(S, { admin: r.secret, tokens: r.tokens, domains: r.domains });
+      $("connect-form").hidden = true;
+      $("connected").hidden = false;
+      $("connected-text").textContent = `Connected with an admin secret of ${Core.secretTail(r.secret)}. ` +
+        `Domains: ${domainNames().join(", ") || "none"}.`;
+      $("tokens").hidden = false; $("finish").hidden = false;
+      renderTokens();
+    }, $("connect-msg"));
+  });
+  $("disconnect").addEventListener("click", () => {
+    if (S.newSecret && !confirm("The new token's secret is still on the page. Forget it anyway?")) return;
+    S.newSecret = null;
+    location.reload();     // the simplest way to forget everything held in memory
+  });
+  window.addEventListener("beforeunload", ev => { if (S.newSecret) { ev.preventDefault(); ev.returnValue = ""; } });
+
+  // --- 2. Tokens ------------------------------------------------------------------------
+  function renderTokens() {
+    const rows = [...S.tokens].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    $("token-rows").replaceChildren(...rows.map(t => h("tr", {},
+      h("td", {}, t.name || h("span", { class: "muted" }, "(no name)")),
+      h("td", { class: "small" }, (t.last_used ?? "never").slice(0, 10)),
+      h("td", { class: "mono" }, (t.allowed_subnets ?? []).join(", ")),
+      h("td", {},
+        t.is_valid === false && h("span", { class: "tag warn" }, "expired"), " ",
+        t.mfa != null && h("span", { class: "tag" }, "login token"), " ",
+        t.perm_manage_tokens && h("span", { class: "tag warn" }, "can manage tokens"), " ",
+        t.auto_policy && h("span", { class: "tag" }, "auto policy")),
+      h("td", {}, h("button", { type: "button", onclick: () => openToken(t.id) }, "Open")))));
+    if (!rows.length) $("token-rows").append(h("tr", {}, h("td", { colspan: 5, class: "muted" }, "No tokens yet.")));
+  }
+  $("new-form").addEventListener("submit", ev => {
+    ev.preventDefault();
+    const name = $("new-name").value.trim();
+    if (!name) return say($("tokens-msg"), "Type a name for the new token.", true);
+    if (S.tokens.some(t => t.name === name)) return say($("tokens-msg"), `A token named '${name}' exists already: open it from the list.`, true);
+    say($("tokens-msg"), "");
+    $("new-name").value = "";
+    openEditor(null, [], name);
+  });
+
+  async function openToken(id) {
+    await busy("Reading the token…", async () => {
+      const { tok, policies } = await Core.loadToken(call, S.admin, id);
+      openEditor(tok, policies, tok.name);
+    }, $("tokens-msg"));
+  }
+
+  // --- 3. Editor -----------------------------------------------------------------------------
+  // openEditor(tok|null, policies, name, fresh): fresh=false keeps the apply
+  // and test logs (after applying).
+  function openEditor(tok, policies, name, fresh = true) {
+    S.tok = tok; S.name = name; S.current = policies;
+    S.rules = Core.sortRules(policies.filter(p => !Core.isDefault(p)).map(p => ({ domain: p.domain, subname: p.subname, type: p.type, perm_write: p.perm_write })));
+    S.defaultWrite = policies.find(Core.isDefault)?.perm_write ?? false;
+    $("tokens").hidden = true; $("editor").hidden = false; place();
+    $("ed-title").textContent = tok ? `Token '${name}'` : `New token '${name}' (created when you apply)`;
+    if (fresh) {
+      for (const id of ["apply-log", "test-log", "review-list"]) $(id).replaceChildren();
+      for (const id of ["apply-msg", "test-msg", "rules-msg", "test-verdict"]) say($(id), "");
+    }
+    $("review-box").hidden = true;
+    renderInfo(); renderSettings(); renderDomainSelects(); renderRules(); renderSecret(); renderTest();
+    if (fresh) window.scrollTo(0, 0);
+    if (S.names === null) {
+      busy("Looking up existing host names…", async () => { S.names = await Core.readNames(call, S.admin, domainNames()); renderPicks(); }, $("rules-msg"));
+    }
+  }
+  $("back").addEventListener("click", () => {
+    if (pendingCount() && !confirm("Changes that weren't applied will be lost. Go back?")) return;
+    if (S.newSecret && !confirm("The new token's secret is still on the page. Did you save it?")) return;
+    S.newSecret = null; S.testSecret = null;
+    $("editor").hidden = true; $("tokens").hidden = false; place();
+    renderTokens();
+  });
+
+  function renderInfo() {
+    const t = S.tok, items = [];
+    if (t) {
+      items.push(li("info", `id ${t.id} · created ${(t.created ?? "?").slice(0, 10)} · last used ${(t.last_used ?? "never").slice(0, 19)}`));
+      if (t.is_valid === false) items.push(li("warn", "expired (max age or unused period): fixing its expiry revives it"));
+      if (t.mfa != null) items.push(li("warn", "this is a login token, not an API token: better use a dedicated one"));
+      if (t.user_override) items.push(li("warn", "it acts on behalf of another account (user override)"));
+      if (t.perm_manage_tokens) items.push(li("warn", "it can manage tokens: it could remove its own rules. Untick that in the settings."));
+      if (!S.current.length) items.push(li("warn", "no rules now: it can write EVERY record in EVERY domain"));
+    } else items.push(li("info", "Add rules and settings, then apply: that creates it, and shows its secret once."));
+    $("ed-info").replaceChildren(...items);
+  }
+
+  // Settings: filled once per token, read when reviewing.
+  function renderSettings() {
+    const t = S.tok;
+    const nets = t?.allowed_subnets ?? [];
+    $("s-subnets").value = nets.join("\n") === "0.0.0.0/0\n::/0" ? "" : nets.join("\n");
+    agePick.set(t?.max_age ?? null, t ? Date.parse(t.created) : null);
+    unusedPick.set(t?.max_unused_period ?? null);
+    $("s-create").checked = !!t?.perm_create_domain;
+    $("s-delete").checked = !!t?.perm_delete_domain;
+    $("s-manage").checked = false;              // policies are pointless with it: off unless ticked again
+    $("s-auto").checked = !!t?.auto_policy;
+  }
+  function wantSettings() {
+    return Core.readSettings({
+      subnets: $("s-subnets").value, maxAge: agePick.get(), maxUnused: unusedPick.get(),
+      create: $("s-create").checked, del: $("s-delete").checked, manage: $("s-manage").checked, auto: $("s-auto").checked,
+    });
+  }
+
+  function renderDomainSelects() {
+    const opts = any => [any && h("option", { value: "*" }, "* (any domain)"), ...domainNames().map(d => h("option", { value: d }, d))];
+    $("c-domain").replaceChildren(...opts(true));
+    $("z-domain").replaceChildren(...opts(false));
+    $("z-ack").checked = false; $("z-add").disabled = true;
+  }
+
+  // The rules table: desired rules, then current ones that would be removed
+  // (with Keep), then the default rule.
+  function renderRules() {
+    const rows = [];
+    const statusTag = r => {
+      if (!S.tok) return null;
+      const cur = S.current.find(p => Core.sameKey(p, r));
+      if (!cur) return h("span", { class: "tag new" }, "new");
+      if (cur.perm_write !== r.perm_write) return h("span", { class: "tag changed" }, "changed");
+      return null;
+    };
+    const writeSelect = (value, onchange) => h("select", { "aria-label": "allow or deny", onchange },
+      h("option", { value: "allow", selected: value }, "allow"), h("option", { value: "deny", selected: !value }, "deny"));
+    for (const r of S.rules) {
+      rows.push(h("tr", {},
+        h("td", {}, writeSelect(r.perm_write, ev => { r.perm_write = ev.target.value === "allow"; renderRules(); })),
+        h("td", { class: "mono" }, r.domain ?? "*"), h("td", { class: "mono" }, Core.subDisp(r.subname)), h("td", { class: "mono" }, r.type ?? "*"),
+        h("td", {}, statusTag(r)),
+        h("td", {}, h("button", { type: "button", onclick: () => { S.rules = Core.removeRule(S.rules, r); renderRules(); } }, "Remove"))));
+    }
+    if (S.tok) {
+      for (const p of S.current) {
+        if (Core.isDefault(p) || S.rules.some(r => Core.sameKey(r, p))) continue;
+        rows.push(h("tr", { class: "removed" },
+          h("td", {}, p.perm_write ? "allow" : "deny"),
+          h("td", { class: "mono" }, p.domain ?? "*"), h("td", { class: "mono" }, Core.subDisp(p.subname)), h("td", { class: "mono" }, p.type ?? "*"),
+          h("td", { class: "keep" }, h("span", { class: "tag warn" }, "removed when applied")),
+          h("td", { class: "keep" }, h("button", { type: "button", onclick: () => { S.rules = Core.addRule(S.rules, p); renderRules(); } }, "Keep"))));
+      }
+    }
+    if (!S.rules.length) rows.push(h("tr", {}, h("td", { colspan: 6, class: "muted" }, "No rules yet: add some below. Until then the default rule decides everything.")));
+    const def = S.current.find(Core.isDefault);
+    rows.push(h("tr", { class: "default" },
+      h("td", {}, writeSelect(S.defaultWrite, ev => { S.defaultWrite = ev.target.value === "allow"; renderRules(); })),
+      h("td", { colspan: 3 }, "everything else ", h("span", { class: "muted small" }, "(the default rule)")),
+      h("td", {}, S.tok && (!def ? h("span", { class: "tag new" }, "new") : def.perm_write !== S.defaultWrite ? h("span", { class: "tag changed" }, "changed") : null)),
+      h("td", {})));
+    $("rule-rows").replaceChildren(...rows);
+
+    const writes = S.defaultWrite || S.rules.some(r => r.perm_write);
+    say($("rules-note"), S.defaultWrite
+      ? "The default rule ALLOWS: everything is writable except what the rules deny, in every domain, including domains added later. Deny is the safe choice."
+      : writes ? "Only what the rules allow is writable." : "Nothing is writable: the token can only read.");
+    renderPicks(); renderPending();
+  }
+
+  // ACME and dynDNS lists: domains, existing host names, and names already
+  // in the rules. Ticked = in the rules; ticking adds, unticking removes.
+  function pickItems(kind) {
+    const items = new Map();
+    const add = (d, sub, text) => { const k = `${d}/${sub}`; if (!items.has(k)) items.set(k, { d, sub, text }); };
+    for (const d of domainNames()) add(d, "", kind === "acme" ? `${d}  (and *.${d})` : `${d}  (the domain itself)`);
+    for (const d of domainNames()) for (const n of S.names?.[d] ?? []) if (kind === "acme" || n.addr) add(d, n.sub, `${n.sub}.${d}`);
+    for (const r of S.rules) {
+      if (!r.perm_write || r.domain === null || r.subname === null) continue;
+      if (kind === "acme" && r.type === "TXT" && /^_acme-challenge(\.|$)/.test(r.subname)) {
+        const sub = r.subname.replace(/^_acme-challenge\.?/, "");
+        add(r.domain, sub, sub ? `${sub}.${r.domain}` : r.domain);
+      }
+      if (kind === "dyndns" && r.type === "A" && Core.hasRule(S.rules, r.domain, r.subname, "AAAA", true)) {
+        add(r.domain, r.subname, r.subname ? `${r.subname}.${r.domain}` : r.domain);
+      }
+    }
+    return [...items.values()];
+  }
+  const acmeSub = sub => "_acme-challenge" + (sub ? "." + sub : "");
+  function isOn(kind, d, sub) {
+    if (kind === "acme") return Core.hasRule(S.rules, d, acmeSub(sub), "TXT", true);
+    return Core.hasRule(S.rules, d, sub, "A", true) && Core.hasRule(S.rules, d, sub, "AAAA", true);
+  }
+  function setOn(kind, d, sub, on) {
+    try {
+      if (kind === "acme") {
+        const r = { domain: d, subname: acmeSub(sub), type: "TXT", perm_write: true };
+        S.rules = on ? Core.addRule(S.rules, r) : Core.removeRule(S.rules, r);
+      } else {
+        for (const type of ["A", "AAAA"]) {
+          const r = { domain: d, subname: sub, type, perm_write: true };
+          S.rules = on ? Core.addRule(S.rules, r) : Core.removeRule(S.rules, r);
+        }
+      }
+      say($("rules-msg"), "");
+    } catch (e) { say($("rules-msg"), e.message, true); }
+    renderRules();
+  }
+  function renderPicks() {
+    for (const [kind, el] of [["acme", "acme-picks"], ["dyndns", "dyn-picks"]]) {
+      const items = pickItems(kind);
+      $(el).replaceChildren(...items.map(i => h("label", {},
+        h("input", { type: "checkbox", checked: isOn(kind, i.d, i.sub), onchange: ev => setOn(kind, i.d, i.sub, ev.target.checked) }),
+        h("span", {}, i.text),
+        h("span", { class: "hint" }, kind === "acme" ? `TXT ${acmeSub(i.sub)}` : `A, AAAA ${i.sub || "@"}`))));
+      if (S.names === null) $(el).append(h("p", { class: "muted small" }, "Looking up existing host names…"));
+    }
+  }
+  for (const form of document.querySelectorAll(".other-form")) {
+    form.addEventListener("submit", ev => {
+      ev.preventDefault();
+      const input = form.querySelector("input"), bad = [];
+      for (const n of input.value.split(/[\s,]+/).filter(Boolean)) {
+        try {
+          const rules = form.dataset.kind === "acme" ? [Core.acmeRule(n, domainNames())] : Core.dyndnsRules(n, domainNames());
+          for (const r of rules) S.rules = Core.addRule(S.rules, r);
+        } catch (e) { bad.push(e.message); }
+      }
+      input.value = bad.length ? input.value : "";
+      say($("rules-msg"), bad.join(" "), bad.length > 0);
+      renderRules();
+    });
+  }
+  $("custom-form").addEventListener("submit", ev => {
+    ev.preventDefault();
+    try {
+      const r = Core.customRule($("c-domain").value, $("c-name").value, $("c-type").value, $("c-write").value === "allow", domainNames());
+      S.rules = Core.addRule(S.rules, r);
+      $("c-name").value = ""; $("c-type").value = "";
+      say($("rules-msg"), "");
+    } catch (e) { say($("rules-msg"), e.message, true); }
+    renderRules();
+  });
+  $("z-ack").addEventListener("change", () => { $("z-add").disabled = !$("z-ack").checked; });
+  $("zone-form").addEventListener("submit", ev => {
+    ev.preventDefault();
+    try {
+      S.rules = Core.addRule(S.rules, { domain: $("z-domain").value, subname: null, type: null, perm_write: true });
+      say($("rules-msg"), "");
+    } catch (e) { say($("rules-msg"), e.message, true); }
+    $("z-ack").checked = false; $("z-add").disabled = true;
+    renderRules();
+  });
+
+  // --- Apply ------------------------------------------------------------------------------------
+  function pendingCount() {
+    if (!S.tok) return 1;
+    let n = Core.diffPolicies(S.current, S.rules, S.defaultWrite).length;
+    try {
+      const w = wantSettings();
+      n += Object.keys(Core.settingsPatch(S.tok, w)).length + (w.auto_policy !== !!S.tok.auto_policy ? 1 : 0);
+    } catch { n += 1; }
+    return n;
+  }
+  function renderPending() {
+    $("review-box").hidden = true;      // any edit makes an open review stale
+    const n = pendingCount();
+    say($("pending"), !S.tok ? "Not created yet." : n ? `${n} change${n === 1 ? "" : "s"} not applied yet.` : "Everything is applied.");
+  }
+  for (const id of ["s-subnets", "s-create", "s-delete", "s-manage", "s-auto"]) $(id).addEventListener("input", renderPending);
+
+  $("review").addEventListener("click", () => {
+    say($("apply-msg"), "");
+    let want;
+    try { want = wantSettings(); } catch (e) { return say($("apply-msg"), e.message, true); }
+    if (want.auto_policy && S.defaultWrite) return say($("apply-msg"), "Auto policy needs the default rule to deny.", true);
+    const items = Core.plan({ tok: S.tok, name: S.name, want, current: S.current, rules: S.rules, defaultWrite: S.defaultWrite });
+    if (want.perm_manage_tokens) items.push("WARNING: 'may manage tokens' stays on: its rules don't really restrict it");
+    if (!S.rules.some(r => r.perm_write) && !S.defaultWrite) items.push("note: no write rules, so it will only be able to read");
+    $("review-list").replaceChildren(...(items.length ? items.map(t => li(t.startsWith("WARNING") ? "warn" : "info", t)) : [li("ok", "nothing to change")]));
+    $("apply").disabled = !items.length;
+    $("review-box").hidden = false;
+  });
+  $("review-cancel").addEventListener("click", () => { $("review-box").hidden = true; });
+  $("apply").addEventListener("click", () => {
+    $("review-box").hidden = true;
+    $("apply-log").replaceChildren();
+    const progress = (kind, text) => $("apply-log").append(li(kind, text));
+    // A new secret: bring its box into view, it's at the top of the token.
+  const showSecret = progress => {
+    progress("warn", "save the new token's secret now: it's in the yellow box at the top");
+    $("secret-slot").scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  // After applying (or a failure that kept a new token): show the token as it is in deSEC.
+    const reload = async id => {
+      const { tok, policies } = await Core.loadToken(call, S.admin, id);
+      const r = await call("GET", "/auth/tokens/", S.admin);
+      if (r.status === 200) S.tokens = r.data;
+      openEditor(tok, policies, tok.name, false);
+    };
+    busy("Applying…", async () => {
+      let res;
+      try {
+        res = await Core.apply(call, S.admin, { tok: S.tok, name: S.name, want: wantSettings(), rules: S.rules, defaultWrite: S.defaultWrite }, progress);
+      } catch (e) {
+        if (e.secret) {          // created and kept: never lose its secret, and edit THAT token from now on
+          S.newSecret = S.testSecret = e.secret;
+          await reload(e.id).catch(() => {});
+          renderSecret(); showSecret(progress);
+        }
+        throw e;
+      }
+      if (res.secret) S.newSecret = S.testSecret = res.secret;
+      await reload(res.id);
+      progress("ok", "done: the table shows the token as it is now");
+      if (res.secret) showSecret(progress);
+    }, $("apply-msg"));
+  });
+
+  // The new token's secret, once, until "I've saved it".
+  function renderSecret() {
+    if (!S.newSecret) return $("secret-slot").replaceChildren();
+    const input = h("input", { type: "text", readOnly: true, value: S.newSecret, "aria-label": "the new token's secret", onfocus: ev => ev.target.select() });
+    const msg = h("span", { class: "small" });
+    $("secret-slot").replaceChildren(h("div", { class: "card secretbox" },
+      h("h3", {}, `Secret of '${S.name}': shown only now`),
+      h("div", { class: "row" }, input,
+        h("button", { type: "button", onclick: async () => {
+          try { await navigator.clipboard.writeText(S.newSecret); msg.textContent = "copied"; }
+          catch { input.select(); msg.textContent = "select it and copy with Ctrl+C"; }
+        } }, "Copy"), msg),
+      h("p", { class: "small" }, "Put it in your password manager, or where the token is used, now: deSEC never shows it again."),
+      h("div", { class: "row" }, h("button", { type: "button", onclick: () => { S.newSecret = null; renderSecret(); } }, "I've saved it"))));
+  }
+
+  // --- Test --------------------------------------------------------------------------------------
+  function renderTest() {
+    $("test-secret-row").hidden = !!S.testSecret;
+    $("test-using").hidden = !S.testSecret;
+    $("test-secret").value = "";
+    $("run-test").disabled = !S.tok;
+    say($("test-msg"), S.tok ? "" : "Apply first: the token doesn't exist yet.");
+  }
+  $("test-form").addEventListener("submit", ev => {
+    ev.preventDefault();
+    if (!S.tok) return;
+    $("test-log").replaceChildren();
+    say($("test-verdict"), "");
+    const out = (kind, text) => $("test-log").append(li(kind, text));
+    busy("Testing…", async () => {
+      if (pendingCount()) out("warn", "some changes aren't applied yet: this tests the token as it is in deSEC now");
+      const secret = S.testSecret ?? $("test-secret").value;
+      const { tested, failed } = await Core.runTest(call, S.admin, { id: S.tok.id, secret, domains: S.domains }, out);
+      $("test-secret").value = "";
+      $("test-verdict").className = `verdict ${failed ? "err" : "ok"}`;
+      $("test-verdict").textContent = failed ? "FAIL: fix the token before putting it on any machine."
+        : tested ? `PASS: '${S.name}' behaves exactly as its rules say (${tested} checks).` : "Nothing could be tested.";
+    }, $("test-msg"));
+  });
+
+  // --- Finish ------------------------------------------------------------------------------------
+  $("revoke").addEventListener("click", () => {
+    if (!confirm("Delete the admin token in deSEC? This page then can't change tokens any more.")) return;
+    busy("Deleting the admin token…", async () => {
+      await Core.revokeAdmin(call, S.admin);
+      S.admin = null;
+      say($("finish-msg"), "Admin token deleted.");
+      $("tokens").hidden = true; $("editor").hidden = true; $("revoke").disabled = true; place();
+    }, $("finish-msg"));
+  });
+})();
+</script>
+</body>
+</html>

@@ -12,7 +12,9 @@ docs/<app>.md required what it does, prerequisites, firewall needs, usage
 README.md index: one line per script + how to install + security notes
 APP="My App" → the engine derives NSAPP=myapp (lowercase, spaces removed). The files must be ct/myapp.sh and install/myapp-install.sh. If the file name needs a dash that APP lacks, set NSAPP="my-app" and var_install="${NSAPP}-install" right after variables.
 One app per pair of files. No shared helper scripts of our own between apps.
-Host-only tools (no container, e.g. pve-shell): tools/<tool>/<tool>.sh + docs/<tool>.md + README section. Standalone like upstream's tools/pve/*.sh (no engine; own msg_* helpers), run as root on the host with bash -c "$(curl ...)" [args]. Arguments for every choice, a whiptail menu only when there is a terminal and no argument, a safe default (do less) without a terminal. Idempotent, with an uninstall. Changes inside containers only via pct push/pct exec, POSIX sh there (CTs may be Alpine), running CTs only.
+Host-only tools (no container, e.g. pve-shell): tools/<tool>/<tool>.sh + docs/<tool>.md + README section. Standalone like upstream's tools/pve/*.sh (no engine; own msg_* helpers), run as root on the host with bash -c "$(curl ...)" [args]. Arguments for every choice. With a terminal and no argument, ask with whiptail dialogs (the community-scripts look) when whiptail is installed, plain read prompts from /dev/tty otherwise (and with --plain). Without a terminal, a safe default (do less) or stop. Progress as coloured msg_* lines, with a small standalone spinner for slow steps (drawn on /dev/tty, only when stdout is a terminal). Idempotent, with an uninstall. Changes inside containers only via pct push/pct exec, POSIX sh there (CTs may be Alpine), running CTs only.
+Web tools (e.g. desec-token-web): tools/<tool>/index.html, one self-contained file (no framework, no external scripts or styles, no build step) + docs/<tool>.md + README section. The browser talks to the service's API directly. Content-Security-Policy in a meta tag: script pinned by sha256, connect-src only the service (plus 127.0.0.1/localhost for the test mock). Secrets in memory only (no storage, cookies or URLs); API data inserted as text, never as HTML. Logic without DOM in a "core" block, tested in Node against a mock in tools/<tool>/test/ (which also checks the CSP hash; --fix updates it). Testing goes at the end of the docs, short.
+Portable tools (not Proxmox-specific, e.g. desec-token): same layout and style, but no root, no Proxmox commands, bash 4.4+ with only common tools (curl, jq). Same dialog rule: whiptail is optional there (missing on macOS and minimal systems), so the read fallback must work on its own. Nothing installed means no uninstall. An offline test may live in tools/<tool>/test/ (a mock server and a run.sh); never against real accounts.
 Container script: ct/<app>.sh
 
 Keep it linear: declare, call the engine, define update_script. Template:
@@ -175,12 +177,6 @@ New script checklist
 [ ] docs/<app>.md: prerequisites, values to supply, firewall needs, usage; README index line
 [ ] bash -n/shellcheck clean; branch test, update test (twice), unattended test
 [ ] No personal data; LF; executable bits
-Known deviations: certs (v0.3.0)
-
-certs was written before this file. Fixed in v0.3.0 (_CS_DEFAULT_URL, host setup moved to a var_post_install hook, jq removed, README moved to docs/certs.md). What remains, on purpose:
-
-install/certs-install.sh and update fetch the helper scripts in tools/certs/ct/ with curl. That's acceptable only because they're this repo's own files, not releases, pinned to the same COMMUNITY_SCRIPTS_URL as the script.
-The hook is certctl itself (var_post_install=/usr/local/sbin/certctl, set in ct/certs.sh), so users install certctl on the host before running ct/certs.sh.
 Upstream references
 Container scripts: https://community-scripts.org/docs/ct/detailed_guide
 Install scripts: https://community-scripts.org/docs/install/detailed_guide
