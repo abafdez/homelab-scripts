@@ -21,7 +21,7 @@
     Closing or reloading the tab forgets them.
   - Everything that comes from the API is inserted as text, never as HTML.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TtwjFA7XqaxT3fQ/+XaqYmXHnkNWNWP62G0yFlVmrug='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bBGqjVZ3Ic7Ev0+f737xPEuBVg6J0POQNskWgwTyhCQ='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
 <title>desec-token: deSEC API token permissions</title>
@@ -261,10 +261,10 @@
         </div>
         <p class="d-out muted"></p>
       </div>
-      <div class="row"><label><input id="s-create" type="checkbox"> may create domains</label></div>
-      <div class="row"><label><input id="s-delete" type="checkbox"> may delete domains</label></div>
-      <div class="row"><label><input id="s-auto" type="checkbox"> auto policy <span class="muted small">(domains it creates get a rule allowing it to write them; needs the default rule to deny)</span></label></div>
-      <div class="row"><label><input id="s-manage" type="checkbox"> may manage tokens <span class="tag warn">policies don't restrict this: it can remove its own rules</span></label></div>
+      <div class="row"><label><input id="s-create" type="checkbox"> Can create domains</label></div>
+      <div class="row"><label><input id="s-delete" type="checkbox"> Can delete domains</label></div>
+      <div class="row"><label><input id="s-auto" type="checkbox"> Auto policy <span class="muted small">(domains it creates get a rule allowing it to write them; needs the default rule to deny)</span></label></div>
+      <div class="row"><label><input id="s-manage" type="checkbox"> Can manage tokens <span class="tag warn">policies don't restrict this: it can remove its own rules</span></label></div>
     </div>
 
     <div class="card">
@@ -1030,7 +1030,7 @@ const Core = (() => {
     unusedPick.set(t?.max_unused_period ?? null);
     $("s-create").checked = !!t?.perm_create_domain;
     $("s-delete").checked = !!t?.perm_delete_domain;
-    $("s-manage").checked = false;              // policies are pointless with it: off unless ticked again
+    $("s-manage").checked = !!t?.perm_manage_tokens;   // as it is: the warnings say why to untick it
     $("s-auto").checked = !!t?.auto_policy;
   }
   function wantSettings() {
@@ -1201,7 +1201,7 @@ const Core = (() => {
     try { want = wantSettings(); } catch (e) { return say($("apply-msg"), e.message, true); }
     if (want.auto_policy && S.defaultWrite) return say($("apply-msg"), "Auto policy needs the default rule to deny.", true);
     const items = Core.plan({ tok: S.tok, name: S.name, want, current: S.current, rules: S.rules, defaultWrite: S.defaultWrite });
-    if (want.perm_manage_tokens) items.push("WARNING: 'may manage tokens' stays on: its rules don't really restrict it");
+    if (want.perm_manage_tokens) items.push("WARNING: 'Can manage tokens' stays on: its rules don't really restrict it");
     if (!S.rules.some(r => r.perm_write) && !S.defaultWrite) items.push("note: no write rules, so it will only be able to read");
     $("review-list").replaceChildren(...(items.length ? items.map(t => li(t.startsWith("WARNING") ? "warn" : "info", t)) : [li("ok", "nothing to change")]));
     $("apply").disabled = !items.length;

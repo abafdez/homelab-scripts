@@ -21,7 +21,7 @@ There's also a command-line version, for scripts and CI: [desec-token.md](desec-
 - Wildcard records such as `*.app` are matched literally, not expanded.
 - Policies limit **writes only**: every token can read every record.
 
-**Token settings**: where it may be used from (IP addresses or networks), when it expires, and flags for creating and deleting domains, auto policy, and managing tokens. Managing tokens isn't limited by policies, so the page always offers to turn it off.
+**Token settings**: where it may be used from (IP addresses or networks), when it expires, and flags for creating and deleting domains, auto policy, and managing tokens. Managing tokens isn't limited by policies, so the page warns whenever it's on.
 
 ## Before you start
 
@@ -63,7 +63,7 @@ A local copy is also the safest choice: see [Security](#security).
    - **Usable from**: IP addresses or networks, one per line; empty means anywhere. This is the second lock: a stolen secret is useless from anywhere else.
    - **Expires** (deSEC's *max age*): never, after a number of days plus a time, or on a date. A date becomes the time from the token's creation to that date (from now, for a new token). The line below shows the value sent to deSEC and the date it means.
    - **Expires when unused for**: never, or a number of days plus a time. It counts from the token's last use, so there's no date option.
-   - The flags: may create domains, may delete domains, auto policy (needs the default rule to deny), may manage tokens (off unless you tick it again, with a warning).
+   - The flags, named as in deSEC: Can create domains, Can delete domains, Auto policy (needs the default rule to deny), Can manage tokens. For an existing token, every setting starts as it is now, so applying changes only what you change. *Can manage tokens* gets a warning, in the page and in the review, because rules don't restrict a token that has it.
 5. **Apply**: *Review changes* lists every change first, then *Apply these changes* makes them.
    - A **new token's secret** appears once, in a yellow box with a Copy button. Put it in your password manager, or where the token is used, then click *I've saved it*. Until then the box stays, and leaving the page asks first.
    - If applying fails after the new token was created, the box still shows its secret. If it fails before the token had its default rule, the token is deleted again: without that rule it could write everything.
