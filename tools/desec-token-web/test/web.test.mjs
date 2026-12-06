@@ -163,6 +163,9 @@ try {
   const failDefault = async (m, p, s, b) => (m === "POST" && p.includes("/policies/") ? { status: 500, data: { detail: "boom" } } : call(m, p, s, b));
   err = null;
   try { await C.apply(failDefault, ADMIN, { tok: null, name: "early", want: want(), rules: acme, defaultWrite: false }); } catch (e) { err = e; }
+  const lateId = await tokenId(call, "late");
+  await C.deleteToken(call, ADMIN, lateId);
+  check("token deleted from the list", !(await tokenId(call, "late")));
   check("early failure: token deleted, no secret", err && !err.secret && /deleted again/.test(err.message) && !(await tokenId(call, "early")), err?.message);
 
   console.log("== rate limit and revoke");

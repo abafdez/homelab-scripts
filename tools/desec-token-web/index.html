@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!--
-  desec-token (web): shows, sets and live-tests what a deSEC API token may do.
-  One self-contained file: no framework, no external scripts, no server of
-  its own. The browser talks to deSEC's API directly (it allows any origin).
+  deSEC Token Manager (desec-token-web): shows, sets and live-tests what a
+  deSEC API token can do. One self-contained file: no framework, no external
+  scripts, no server of its own. The browser talks to deSEC's API directly
+  (it allows any origin).
 
   Copyright (c) 2026 abafdez
   Author: abafdez
@@ -21,58 +22,88 @@
     Closing or reloading the tab forgets them.
   - Everything that comes from the API is inserted as text, never as HTML.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bBGqjVZ3Ic7Ev0+f737xPEuBVg6J0POQNskWgwTyhCQ='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-du4tNnLONZp8I/Pww0flLLzEDTEuyLkIEMqqDNTQDJA='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="data:,">
-<title>desec-token: deSEC API token permissions</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%98%82%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<title>deSEC TM</title>
 <style>
+  /* Colours: light by default, dark when the system asks for it, or when
+     the theme button forces one (data-theme on <html>, not stored). */
   :root {
     --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #5d6675; --line: #dde1e7;
     --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700; --err: #cf222e; --mark: #fff8c5;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light dark;
   }
+  :root[data-theme=light] { color-scheme: light; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0f1218; --card: #171b22; --fg: #e6e9ee; --muted: #9aa3b2; --line: #2b313b;
+    :root:not([data-theme=light]) { --bg: #0f1218; --card: #171b22; --fg: #e6e9ee; --muted: #9aa3b2; --line: #2b313b;
             --accent: #4c8dff; --ok: #3fb950; --warn: #d29922; --err: #f85149; --mark: #3a3320; }
   }
+  :root[data-theme=dark] { color-scheme: dark; --bg: #0f1218; --card: #171b22; --fg: #e6e9ee; --muted: #9aa3b2; --line: #2b313b;
+            --accent: #4c8dff; --ok: #3fb950; --warn: #d29922; --err: #f85149; --mark: #3a3320; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header, #layout { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
-  header { padding-top: 20px; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-  #session { font-size: 13px; border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 10px; display: flex; gap: 8px; align-items: center; }
-  #session b { font-family: var(--mono); font-size: 15px; }
-  #session.low { border-color: var(--err); color: var(--err); }
-  #session button { padding: 2px 8px; font-size: 13px; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+
+  /* Sticky top: the title bar (with the session timer) and the breadcrumb. */
+  #top { position: sticky; top: 0; z-index: 10; }
+  .bar { background: var(--card); border-bottom: 1px solid var(--line); }
+  .head { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .head h1 { flex: 1; min-width: 0; margin: 0; font-size: 19px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head .sub { font-size: 14px; font-weight: 400; font-style: italic; color: var(--muted); margin-left: 4px; }
+  @media (max-width: 760px) { .head .sub { display: none; } }
+  #session { flex: none; font-size: 13px; display: flex; gap: 8px; align-items: center; color: var(--muted); }
+  #session b { font-family: var(--mono); font-size: 15px; color: var(--fg); }
+  #session.low, #session.low b { color: var(--err); }
+  #session button, button.icon { padding: 2px 8px; font-size: 13px; }
+  .navrow { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+  .crumbs { list-style: none; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; margin: 0; padding: 0; white-space: nowrap; overflow-x: auto; }
+  .navform { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .navform input { width: min(60vw, 340px); padding: 4px 8px; }
+  .crumb { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+  .crumb + .crumb::before { content: "\203A"; color: var(--muted); font-size: 18px; margin: 0 10px; }
+  .crumb.here { color: var(--fg); font-weight: 600; }
+  .crumb.here > .pill { background: var(--bg); border: 1px solid var(--accent); border-radius: 14px; padding: 1px 10px; }
+  .crumb .dom { font-weight: 400; color: var(--muted); max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
+  .crumb .meta { font-weight: 400; font-size: 13px; color: var(--muted); }
+  @media (max-width: 900px) { .crumb .dom, .crumb:not(.here) .lbl { display: none; } }
+  button.link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+  .testmode { background: var(--err); color: #fff; padding: 4px 16px; text-align: center; font-size: 14px; }
+  section, .card { scroll-margin-top: calc(var(--top, 0px) + 12px); }
+
+  .mgr-actions, .navform { margin-left: auto; }
+  .mgr-actions { display: flex; gap: 8px; flex: none; }
+  button.two { display: inline-flex; flex-direction: column; align-items: center; text-align: center; white-space: nowrap; line-height: 1.2; padding: 3px 10px; }
+  button.two small { font-size: 11px; color: var(--muted); }
+  button.danger small { color: var(--err); }
+
   /* Wide screens: token settings and activity in a column on the right. */
   #side { display: none; }
   @media (min-width: 1200px) {
-    header, #layout { max-width: 1500px; }
+    .wrap { max-width: 1500px; }
     #layout { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 0 16px; }
-    #side { display: block; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 16px 0; }
+    #side { display: block; position: sticky; top: var(--top, 0px); align-self: start; max-height: calc(100vh - var(--top, 0px)); overflow-y: auto; padding: 16px 0; scrollbar-width: none; }
     #side .card { margin-top: 0; }
-    #side #activity { max-height: 45vh; overflow-y: auto; }
+    #side #activity { max-height: var(--act-max, 45vh); overflow-y: auto; }   /* sized by fitSide(): only this list scrolls */
   }
   .dur { margin: 10px 0; }
   .dur .row { margin: 4px 0; }
   .dur input[type=number] { width: 6em; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
   .dur input[type=time], .dur input[type=datetime-local] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
   .dur .d-out { font-size: 13px; margin: 2px 0 0; }
-  header h1 { margin: 0; font-size: 22px; }
-  header p { margin: 2px 0 0; color: var(--muted); }
-  .testmode { background: var(--err); color: #fff; padding: 6px 12px; border-radius: 6px; margin-top: 10px; }
   section, .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 16px 0; }
   .card { margin: 12px 0; }
-  h2 { margin: 0 0 8px; font-size: 18px; }
   h3 { margin: 0 0 6px; font-size: 16px; }
   p { margin: 6px 0; }
   .muted { color: var(--muted); }
   .small { font-size: 13px; }
+  .tip { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
   code, .mono { font-family: var(--mono); font-size: 13px; }
   input[type=text], input[type=password], select, textarea {
     font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
   }
-  textarea { width: 100%; font-family: var(--mono); font-size: 13px; }
+  textarea { width: 100%; font-family: var(--mono); font-size: 13px; resize: vertical; }
   input.wide { width: min(100%, 460px); }
   button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: inherit; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
@@ -80,10 +111,32 @@
   button.danger { color: var(--err); }
   button:disabled { opacity: .5; cursor: default; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+
+  /* Token settings: deSEC's order, flags as switches. */
+  #s-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  #s-head .state { font-size: 13px; font-weight: 400; }
+  .s-meta { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+  .good { color: var(--ok); }
+  .bad { color: var(--err); }
+  .toggle { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; margin: 8px 0; cursor: pointer; }
+  .warn-text { color: var(--err); font-size: 13px; }
+  input.switch { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 40px; height: 22px; margin: 0 4px 0 0;
+                 border-radius: 11px; background: var(--line); cursor: pointer; transition: background .2s; }
+  input.switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+                         background: #fff; box-shadow: 0 1px 3px #0006; transition: transform .2s; }
+  input.switch:checked { background: var(--ok); }
+  input.switch:checked::before { transform: translateX(18px); }
+  #s-manage:checked { background: var(--err); }
+  input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .field { display: block; margin: 14px 0 4px; }
+
   table { border-collapse: collapse; width: 100%; margin: 8px 0; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   th { font-size: 13px; color: var(--muted); font-weight: 600; }
   td.mono { word-break: break-all; }
+  td.end { text-align: right; }
+  #token-rows td:first-child, td.end { width: 1%; white-space: nowrap; }
+  td.kind { width: 1.8em; padding-right: 0; cursor: help; }
   tr.removed td { text-decoration: line-through; color: var(--muted); }
   tr.removed td.keep { text-decoration: none; }
   tr.default td { background: var(--bg); }
@@ -117,67 +170,64 @@
 </style>
 </head>
 <body>
-<header>
-  <div class="head">
-    <div>
-      <h1>desec-token</h1>
-      <p>See, set and live-test what a deSEC API token may write. Runs entirely in this page: it talks to deSEC directly, and secrets stay in memory.</p>
+<div id="top">
+  <header class="bar">
+    <div class="wrap head">
+      <h1 title="Runs entirely in this page: it talks to deSEC directly, and secrets stay in memory."><span aria-hidden="true">☂️🔑🧰</span> ~ deSEC Token Manager ~ <span class="sub">Tiny private toolbox for the desec.io/api</span></h1>
+      <div id="session" role="timer" hidden>
+        <span id="session-text"></span>
+        <button id="session-stay" type="button" title="Restart the session timer">Stay</button>
+      </div>
+      <button id="theme" class="icon" type="button"></button>
     </div>
-    <div id="session" role="timer" hidden>
-      <span id="session-text"></span>
-      <button id="session-stay" type="button">Stay</button>
+  </header>
+  <!-- Breadcrumb, and the manager (admin) token: connect, disconnect, delete. -->
+  <nav class="bar" aria-label="Where you are">
+    <div class="wrap navrow">
+      <ol id="crumbs" class="crumbs"></ol>
+      <form id="connect-form" class="navform" autocomplete="off">
+        <input id="admin" type="password" placeholder="secret of a token that can manage tokens" spellcheck="false" autocomplete="off" aria-label="admin token secret">
+        <button class="primary" type="submit">Connect</button>
+        <span class="muted small tip" title="deSEC → Token Management: a token with 'Can manage tokens' and no policies. Best: a temporary one, deleted when you're done (with the 🔥 button that appears here).">Which token?</span>
+      </form>
+      <div id="connected" class="mgr-actions" hidden>
+        <button id="disconnect" class="two" type="button" title="Reloads the page, so everything it holds in memory is gone. Nothing changes in deSEC.">⛓️‍💥 Disconnect<small>forget the secrets</small></button>
+        <button id="revoke" class="two danger" type="button" title="For good: deSEC can't undo it, and this page then can't manage tokens.">🔥 Delete the admin token<small>If the token was created only for this</small></button>
+      </div>
     </div>
-  </div>
+  </nav>
   <div id="testmode" class="testmode" hidden></div>
-</header>
+</div>
 
-<div id="layout">
+<div class="wrap">
+  <p id="connect-msg" class="msg card"></p>
+  <p id="finish-msg" class="msg card"></p>
+</div>
+
+<div id="layout" class="wrap">
 <div id="col-main">
 <main id="main">
-  <!-- 1. The admin token -->
-  <section id="connect">
-    <h2>1. Admin token</h2>
-    <form id="connect-form" autocomplete="off">
-      <p>A token with <b>Can manage tokens</b> (deSEC → Token Management), and no policies. Best: a temporary one, deleted when you're done (button at the end of the page).</p>
-      <div class="row">
-        <input id="admin" class="wide" type="password" placeholder="admin token secret" spellcheck="false" autocomplete="off" aria-label="admin token secret">
-        <button class="primary" type="submit">Connect</button>
-      </div>
-    </form>
-    <div id="connected" hidden>
-      <p id="connected-text"></p>
-      <div class="row">
-        <button id="disconnect" type="button">Disconnect (forget the secrets)</button>
-      </div>
-    </div>
-    <p id="connect-msg" class="msg"></p>
-  </section>
-
-  <!-- 2. Pick a token -->
+  <!-- Token list -->
   <section id="tokens" hidden>
-    <h2>2. Token</h2>
-    <p>Choose a token to see and change what it may write, or make a new one. (Better not to edit the admin token you're using: scoping it takes away its token management.)</p>
-    <table>
-      <thead><tr><th>Name</th><th>Last used</th><th>Usable from</th><th>Notes</th><th></th></tr></thead>
-      <tbody id="token-rows"></tbody>
-    </table>
+    <p class="small muted">Open a token to see and change what it can write, or make a new one. (Better not to edit the admin token you're using: scoping it takes away its token management.)</p>
     <form id="new-form" class="row" autocomplete="off">
       <input id="new-name" type="text" placeholder="name for a new token" spellcheck="false" aria-label="name for a new token">
-      <button type="submit">New token</button>
+      <button type="submit">➕ New token</button>
       <span class="muted small">It's created only when you apply.</span>
     </form>
+    <table>
+      <thead><tr><th></th><th></th><th>Name</th><th>Last used</th><th>Usable from</th><th>Notes</th><th></th></tr></thead>
+      <tbody id="token-rows"></tbody>
+    </table>
     <p id="tokens-msg" class="msg"></p>
   </section>
 
-  <!-- 3. The token's rules, settings, apply and test -->
+  <!-- One token: its rules, settings, apply and test -->
   <section id="editor" hidden>
-    <div class="row"><button id="back" type="button">← All tokens</button></div>
-    <h2 id="ed-title"></h2>
     <div id="secret-slot"></div>
     <ul id="ed-info" class="log"></ul>
-
     <div class="card">
-      <h3>What it may write</h3>
+      <h3>What it can write</h3>
       <p class="muted small">The rules that will be on the token, most specific first: deSEC uses the most specific rule that matches a record, and the default rule (last row) for everything else. This table is exactly what gets applied.</p>
       <table>
         <thead><tr><th>Write</th><th>Domain</th><th>Name</th><th>Type</th><th>Status</th><th></th></tr></thead>
@@ -232,12 +282,14 @@
 
     <div id="settings-slot"></div>
     <div class="card" id="settings-card">
-      <h3>Token settings</h3>
-      <div class="row">
-        <label for="s-subnets"><b>Usable from</b> <span class="muted small">(IP addresses or networks, one per line; empty = anywhere)</span></label>
-      </div>
-      <textarea id="s-subnets" rows="2" spellcheck="false" placeholder="e.g. 192.0.2.10/32"></textarea>
-      <p class="muted small">The second lock: a stolen secret is useless from anywhere else.</p>
+      <h3 id="s-head"></h3>
+      <div id="s-meta" class="s-meta"></div>
+      <label class="toggle"><input id="s-create" class="switch" type="checkbox"> ➕ Can create domains</label>
+      <label class="toggle"><input id="s-auto" class="switch" type="checkbox"> 🪄 <span class="tip" title="Domains it creates get a rule allowing it to write them. Needs the default rule to deny.">Auto policy</span></label>
+      <label class="toggle"><input id="s-delete" class="switch" type="checkbox"> 🗑️ Can delete domains</label>
+      <label class="toggle"><input id="s-manage" class="switch" type="checkbox"> 🛠️ Can manage tokens <span class="warn-text">⚠️ policies don't restrict this: it can remove its own rules</span></label>
+      <label class="field" for="s-subnets"><b class="tip" title="IP addresses or networks, one per line; empty means anywhere. The second lock: a stolen secret is useless from anywhere else.">Usable from</b></label>
+      <textarea id="s-subnets" rows="1" spellcheck="false" placeholder="anywhere (or e.g. 192.0.2.10/32, one per line)"></textarea>
       <div class="dur" id="d-age">
         <b>Expires</b> <span class="muted small">(max age: counts from when the token was created)</span>
         <div class="row">
@@ -261,10 +313,6 @@
         </div>
         <p class="d-out muted"></p>
       </div>
-      <div class="row"><label><input id="s-create" type="checkbox"> Can create domains</label></div>
-      <div class="row"><label><input id="s-delete" type="checkbox"> Can delete domains</label></div>
-      <div class="row"><label><input id="s-auto" type="checkbox"> Auto policy <span class="muted small">(domains it creates get a rule allowing it to write them; needs the default rule to deny)</span></label></div>
-      <div class="row"><label><input id="s-manage" type="checkbox"> Can manage tokens <span class="tag warn">policies don't restrict this: it can remove its own rules</span></label></div>
     </div>
 
     <div class="card">
@@ -301,12 +349,6 @@
 </main>
 
 <footer>
-  <section id="finish" hidden>
-    <h2>When you're done</h2>
-    <p>If the admin token was only for this, delete it. This page then can't change tokens any more.</p>
-    <div class="row"><button id="revoke" class="danger" type="button">Delete the admin token</button></div>
-    <p id="finish-msg" class="msg"></p>
-  </section>
   <div id="activity-slot"></div>
   <details id="activity-box" class="card" open>
     <summary>Activity (every request to deSEC)</summary>
@@ -656,6 +698,10 @@ const Core = (() => {
     }
     return out;
   }
+  // deleteToken: gone for good; whatever uses it stops working.
+  async function deleteToken(call, admin, id) {
+    expect(await call("DELETE", `/auth/tokens/${id}/`, admin), 204, "Deleting the token");
+  }
   async function revokeAdmin(call, admin) {
     expect(await call("POST", "/auth/logout/", admin), 204, "Deleting the admin token");
   }
@@ -748,7 +794,7 @@ const Core = (() => {
     UserError, cleanSecret, secretTail, makeClient, detail,
     isDefault, sameKey, subDisp, label, words, allowed, sortRules, addRule, removeRule, hasRule,
     splitName, acmeRule, dyndnsRules, customRule, readSettings, settingsPatch, parseDuration, formatDuration, diffPolicies, plan,
-    apply, connect, loadToken, readNames, revokeAdmin, runTest,
+    apply, connect, loadToken, readNames, deleteToken, revokeAdmin, runTest,
   };
 })();
 // ==== /core ===================================================================
@@ -769,7 +815,7 @@ const Core = (() => {
   }
 
   const S = {
-    admin: null, tokens: [], domains: [], names: null,
+    admin: null, adminInfo: "", tokens: [], domains: [], names: null,
     tok: null, name: "", current: [], rules: [], defaultWrite: false,
     newSecret: null,       // shown in the secret box until "I've saved it"
     testSecret: null,      // a new token's secret, kept for the test
@@ -891,6 +937,97 @@ const Core = (() => {
   }
   wide.addEventListener("change", place);
   place();
+  // The sticky top's height, for the side column and for scrolling into view.
+  // On wide screens the activity list gets what's left of the side column's
+  // height, so only that list scrolls (not the column as well).
+  function fitSide() {
+    const top = $("top").offsetHeight, root = document.documentElement.style;
+    root.setProperty("--top", `${top}px`);
+    if (!wide.matches) return;
+    const card = $("settings-card"), box = $("activity-box"), list = $("activity");
+    const used = card.hidden ? 0 : card.offsetHeight + 12;            // + its margin
+    const extra = box.offsetHeight - list.offsetHeight + 12;          // summary, padding, margin
+    root.setProperty("--act-max", `${Math.max(120, innerHeight - top - 32 - used - extra - 2)}px`);
+  }
+  const ro = new ResizeObserver(fitSide);
+  for (const id of ["top", "settings-card"]) ro.observe($(id));
+  addEventListener("resize", fitSide);
+
+  // --- Theme: follows the system, or forced light/dark (not stored) ---------------
+  const THEMES = [["auto", "🌓", "follows the system"], ["light", "☀️", "light"], ["dark", "🌙", "dark"]];
+  let theme = 0;
+  function showTheme() {
+    const [name, icon, text] = THEMES[theme];
+    if (name === "auto") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = name;
+    $("theme").textContent = icon;
+    $("theme").title = `Theme: ${text} (click for ${THEMES[(theme + 1) % 3][2]})`;
+    $("theme").setAttribute("aria-label", $("theme").title);
+  }
+  $("theme").addEventListener("click", () => { theme = (theme + 1) % 3; showTheme(); });
+  showTheme();
+
+  // --- Dates ---------------------------------------------------------------------------
+  const day = iso => iso ? new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" }) : "?";
+  const when = iso => iso ? human(Date.parse(iso)) : "never";
+
+  // --- Breadcrumb and history ------------------------------------------------------------
+  // Views: the token list and one token. Each opened token is a history
+  // entry, so the browser's (or the mouse's) back button returns to the list.
+  const inEditor = () => !$("editor").hidden;
+  function tokenCrumb() {
+    const t = S.tok;
+    if (!t) return h("span", { class: "pill" }, "🔑 New token ", h("i", {}, S.name), h("span", { class: "meta" }, "  (created when you apply)"));
+    return [
+      h("span", { class: "pill tip", title: `id ${t.id}` }, "🔑 Token ", h("i", {}, S.name || "(no name)")),
+      h("span", { class: "meta", title: `created ${t.created ?? "?"}` }, `🎂 ${day(t.created)}`),
+      h("span", { class: "meta", title: `last used ${t.last_used ?? "never"}` }, `⌚ ${when(t.last_used)}`),
+    ];
+  }
+  function renderCrumbs() {
+    const doms = domainNames().join(", ") || "no domains";
+    const items = [h("li", { class: S.admin ? "crumb" : "crumb here" },
+      h("span", { class: S.admin ? "tip" : "pill", title: S.admin ? `${S.adminInfo}\nDomains: ${doms}` : null }, "👑", h("span", { class: "lbl" }, " Current Manager Token")),
+      S.admin ? h("span", { class: "dom", title: domainNames().join("\n") }, `🌐 ${doms}`) : h("span", { class: "meta" }, "not connected"))];
+    if (S.admin && !$("tokens").hidden) items.push(h("li", { class: "crumb here", "aria-current": "page" }, h("span", { class: "pill" }, "🗃️ Token List")));
+    if (S.admin && inEditor()) {
+      items.push(h("li", { class: "crumb" }, h("button", { type: "button", class: "link", title: "Back to the list", onclick: backToList }, "🗃️ Token List")));
+      items.push(h("li", { class: "crumb here", "aria-current": "page" }, tokenCrumb()));
+    }
+    $("crumbs").replaceChildren(...items);
+  }
+  // leaveOk: may we leave the open token? (unapplied changes, unsaved secret)
+  function leaveOk() {
+    if (pendingCount() && !confirm("Changes that weren't applied will be lost. Go back?")) return false;
+    if (S.newSecret && !confirm("The new token's secret is still on the page. Did you save it?")) return false;
+    S.newSecret = null; S.testSecret = null;
+    return true;
+  }
+  function showList() {
+    $("editor").hidden = true; $("tokens").hidden = false; place();
+    renderTokens(); renderCrumbs();
+    window.scrollTo(0, 0);
+  }
+  let ignorePop = false;
+  function backToList() {
+    if (!leaveOk()) return;
+    showList();
+    if (history.state?.view === "token") { ignorePop = true; history.back(); }
+  }
+  history.replaceState({ view: "start" }, "");
+  addEventListener("popstate", ev => {
+    if (ignorePop) { ignorePop = false; return; }
+    if (!S.admin) return;
+    const st = ev.state ?? {};
+    if (st.view === "token") {
+      if (!inEditor() && st.id) openToken(st.id, false);
+      return;
+    }
+    if (!inEditor()) return;
+    if (leaveOk()) showList();
+    else history.pushState({ view: "token", id: S.tok?.id ?? null }, "");    // stay: put the entry back
+  });
+  renderCrumbs();
 
   // --- Session timer -----------------------------------------------------------------
   // Like deSEC's own web interface: after IDLE_MS without activity, forget
@@ -905,7 +1042,7 @@ const Core = (() => {
     if (!S.admin) return;
     if (working || S.newSecret) {
       lastActive = Date.now();
-      $("session-text").textContent = S.newSecret ? "Session timer paused: save the new secret first" : "Session timer paused while working";
+      $("session-text").textContent = S.newSecret ? "⏸ timer paused: save the new secret" : "⏸ timer paused while working";
       $("session").classList.remove("low");
       return;
     }
@@ -935,10 +1072,9 @@ const Core = (() => {
       Object.assign(S, { admin: r.secret, tokens: r.tokens, domains: r.domains });
       $("connect-form").hidden = true;
       $("connected").hidden = false;
-      $("connected-text").textContent = `Connected with an admin secret of ${Core.secretTail(r.secret)}. ` +
-        `Domains: ${domainNames().join(", ") || "none"}.`;
-      $("tokens").hidden = false; $("finish").hidden = false;
-      renderTokens();
+      S.adminInfo = `Connected with an admin secret of ${Core.secretTail(r.secret)}.`;
+      history.replaceState({ view: "list" }, "");
+      showList();
     }, $("connect-msg"));
   });
   $("disconnect").addEventListener("click", () => {
@@ -952,16 +1088,17 @@ const Core = (() => {
   function renderTokens() {
     const rows = [...S.tokens].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     $("token-rows").replaceChildren(...rows.map(t => h("tr", {},
+      h("td", {}, h("button", { type: "button", onclick: () => openToken(t.id) }, "📝 Open")),
+      t.perm_manage_tokens ? h("td", { class: "kind", title: "can manage tokens" }, "👑") : h("td", { class: "kind", title: "regular token" }, "🔑"),
       h("td", {}, t.name || h("span", { class: "muted" }, "(no name)")),
-      h("td", { class: "small" }, (t.last_used ?? "never").slice(0, 10)),
+      h("td", { class: "small", title: t.last_used ?? "never used" }, t.last_used ? day(t.last_used) : "never"),
       h("td", { class: "mono" }, (t.allowed_subnets ?? []).join(", ")),
       h("td", {},
         t.is_valid === false && h("span", { class: "tag warn" }, "expired"), " ",
         t.mfa != null && h("span", { class: "tag" }, "login token"), " ",
-        t.perm_manage_tokens && h("span", { class: "tag warn" }, "can manage tokens"), " ",
         t.auto_policy && h("span", { class: "tag" }, "auto policy")),
-      h("td", {}, h("button", { type: "button", onclick: () => openToken(t.id) }, "Open")))));
-    if (!rows.length) $("token-rows").append(h("tr", {}, h("td", { colspan: 5, class: "muted" }, "No tokens yet.")));
+      h("td", { class: "end" }, h("button", { type: "button", class: "danger", onclick: () => deleteToken(t) }, "🗑️ Delete")))));
+    if (!rows.length) $("token-rows").append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "No tokens yet.")));
   }
   $("new-form").addEventListener("submit", ev => {
     ev.preventDefault();
@@ -971,12 +1108,34 @@ const Core = (() => {
     say($("tokens-msg"), "");
     $("new-name").value = "";
     openEditor(null, [], name);
+    history.pushState({ view: "token", id: null }, "");
   });
 
-  async function openToken(id) {
+  // Delete a token from the list, after asking. If it was the admin token
+  // in use, the page can't go on: it says so, as after "Delete the admin token".
+  function deleteToken(t) {
+    const name = t.name || "(no name)";
+    if (!confirm(`Delete the token '${name}' in deSEC?\n\nAnything that uses it stops working. This can't be undone.` +
+        (t.perm_manage_tokens ? "\n\nIt can manage tokens: if it's the admin token you connected with, this page stops working too." : ""))) return;
+    busy(`Deleting '${name}'…`, async () => {
+      await Core.deleteToken(call, S.admin, t.id);
+      const r = await call("GET", "/auth/tokens/", S.admin);
+      if (r.status === 401) {
+        S.admin = null;
+        $("tokens").hidden = true; $("revoke").disabled = true; place(); renderCrumbs();
+        say($("finish-msg"), `Deleted '${name}': that was the admin token in use, so this page can't change tokens any more. Disconnect, then connect with another one.`);
+        return;
+      }
+      if (r.status === 200) S.tokens = r.data; else S.tokens = S.tokens.filter(x => x.id !== t.id);
+      renderTokens();
+      say($("tokens-msg"), `Deleted the token '${name}'.`);
+    }, $("tokens-msg"));
+  }
+  async function openToken(id, push = true) {
     await busy("Reading the token…", async () => {
       const { tok, policies } = await Core.loadToken(call, S.admin, id);
       openEditor(tok, policies, tok.name);
+      if (push) history.pushState({ view: "token", id }, "");
     }, $("tokens-msg"));
   }
 
@@ -988,30 +1147,21 @@ const Core = (() => {
     S.rules = Core.sortRules(policies.filter(p => !Core.isDefault(p)).map(p => ({ domain: p.domain, subname: p.subname, type: p.type, perm_write: p.perm_write })));
     S.defaultWrite = policies.find(Core.isDefault)?.perm_write ?? false;
     $("tokens").hidden = true; $("editor").hidden = false; place();
-    $("ed-title").textContent = tok ? `Token '${name}'` : `New token '${name}' (created when you apply)`;
     if (fresh) {
       for (const id of ["apply-log", "test-log", "review-list"]) $(id).replaceChildren();
       for (const id of ["apply-msg", "test-msg", "rules-msg", "test-verdict"]) say($(id), "");
     }
     $("review-box").hidden = true;
-    renderInfo(); renderSettings(); renderDomainSelects(); renderRules(); renderSecret(); renderTest();
+    renderInfo(); renderSettings(); renderDomainSelects(); renderRules(); renderSecret(); renderTest(); renderCrumbs();
     if (fresh) window.scrollTo(0, 0);
     if (S.names === null) {
       busy("Looking up existing host names…", async () => { S.names = await Core.readNames(call, S.admin, domainNames()); renderPicks(); }, $("rules-msg"));
     }
   }
-  $("back").addEventListener("click", () => {
-    if (pendingCount() && !confirm("Changes that weren't applied will be lost. Go back?")) return;
-    if (S.newSecret && !confirm("The new token's secret is still on the page. Did you save it?")) return;
-    S.newSecret = null; S.testSecret = null;
-    $("editor").hidden = true; $("tokens").hidden = false; place();
-    renderTokens();
-  });
 
   function renderInfo() {
     const t = S.tok, items = [];
     if (t) {
-      items.push(li("info", `id ${t.id} · created ${(t.created ?? "?").slice(0, 10)} · last used ${(t.last_used ?? "never").slice(0, 19)}`));
       if (t.is_valid === false) items.push(li("warn", "expired (max age or unused period): fixing its expiry revives it"));
       if (t.mfa != null) items.push(li("warn", "this is a login token, not an API token: better use a dedicated one"));
       if (t.user_override) items.push(li("warn", "it acts on behalf of another account (user override)"));
@@ -1024,8 +1174,16 @@ const Core = (() => {
   // Settings: filled once per token, read when reviewing.
   function renderSettings() {
     const t = S.tok;
+    $("s-head").replaceChildren(t ? h("span", { class: "tip", title: `id ${t.id}` }, "🔑 ", t.name || "(no name)") : `🔑 ${S.name}`,
+      !t ? null : t.is_valid === false ? h("span", { class: "state bad", title: "expired: max age or unused period passed; fixing the expiry revives it" }, "❌ invalid")
+                                       : h("span", { class: "state good" }, "✅ valid"));
+    $("s-meta").replaceChildren(...(t ? [
+      h("span", { title: `created ${t.created ?? "?"}` }, `🎂 created ${when(t.created)}`),
+      h("span", { title: `last used ${t.last_used ?? "never"}` }, `⌚ last used ${when(t.last_used)}`),
+    ] : [h("span", {}, "not created yet: created when you apply")]));
     const nets = t?.allowed_subnets ?? [];
     $("s-subnets").value = nets.join("\n") === "0.0.0.0/0\n::/0" ? "" : nets.join("\n");
+    fitNets();
     agePick.set(t?.max_age ?? null, t ? Date.parse(t.created) : null);
     unusedPick.set(t?.max_unused_period ?? null);
     $("s-create").checked = !!t?.perm_create_domain;
@@ -1033,6 +1191,12 @@ const Core = (() => {
     $("s-manage").checked = !!t?.perm_manage_tokens;   // as it is: the warnings say why to untick it
     $("s-auto").checked = !!t?.auto_policy;
   }
+  // The subnets box: one line when empty, growing with its content.
+  function fitNets() {
+    const v = $("s-subnets").value;
+    $("s-subnets").rows = v.trim() ? Math.min(8, v.split("\n").length + 1) : 1;
+  }
+  $("s-subnets").addEventListener("input", fitNets);
   function wantSettings() {
     return Core.readSettings({
       subnets: $("s-subnets").value, maxAge: agePick.get(), maxUnused: unusedPick.get(),
@@ -1223,6 +1387,7 @@ const Core = (() => {
       const r = await call("GET", "/auth/tokens/", S.admin);
       if (r.status === 200) S.tokens = r.data;
       openEditor(tok, policies, tok.name, false);
+      history.replaceState({ view: "token", id }, "");
     };
     busy("Applying…", async () => {
       let res;
@@ -1291,7 +1456,7 @@ const Core = (() => {
       await Core.revokeAdmin(call, S.admin);
       S.admin = null;
       say($("finish-msg"), "Admin token deleted.");
-      $("tokens").hidden = true; $("editor").hidden = true; $("revoke").disabled = true; place();
+      $("tokens").hidden = true; $("editor").hidden = true; $("revoke").disabled = true; place(); renderCrumbs();
     }, $("finish-msg"));
   });
 })();

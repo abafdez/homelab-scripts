@@ -6,7 +6,7 @@ Homelab tools: Proxmox VE scripts in the [community-scripts](https://community-s
 
 | Script | Kind | What it does | Docs |
 |---|---|---|---|
-| `desec-token-web` | web page (any browser) | Shows, sets and live-tests what a deSEC API token may write: records, domains, types, IP restriction, expiry | [docs/desec-token-web.md](docs/desec-token-web.md) |
+| `desec-token-web` | web page (any browser) | deSEC Token Manager: shows, sets and live-tests what a deSEC API token may write: records, domains, types, IP restriction, expiry | [docs/desec-token-web.md](docs/desec-token-web.md) |
 | `desec-token` | script (any machine) | The same from a terminal, for scripts and CI | [docs/desec-token.md](docs/desec-token.md) |
 | `pve-shell` | host tool | Coloured "where am I" prompt (red `HOST`, green `CT`, ...) on the host and in its containers | [docs/pve-shell.md](docs/pve-shell.md) |
 

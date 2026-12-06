@@ -1,4 +1,4 @@
-# desec-token (web): see, set and test deSEC API token permissions
+# deSEC Token Manager (desec-token-web): see, set and test deSEC API token permissions
 
 A single web page for [deSEC](https://desec.io) API tokens. It shows what a token may write, and gives it exactly the permissions and settings you choose: specific records, whole domains or record types, plus IP restrictions and expiry. It then **proves** the result with a live test that uses the token's own secret.
 
@@ -25,7 +25,7 @@ There's also a command-line version, for scripts and CI: [desec-token.md](desec-
 
 ## Before you start
 
-- An **admin token**: one with *Can manage tokens* and no policies (deSEC → Token Management). A token can't be trusted to restrict itself. The best is a temporary one, deleted afterwards: the page has a button for that at the end.
+- An **admin token**: one with *Can manage tokens* and no policies (deSEC → Token Management). A token can't be trusted to restrict itself. The best is a temporary one, deleted afterwards: the page has a button for that.
 - The **domains** you want rules for, already in your deSEC account.
 - For the test of an existing token, its **secret**. deSEC shows a secret only once, when the token is created, so nothing can read it back: it comes from wherever you saved it. Without it, you can still change the token, just not test it.
 - A current browser (Firefox, Chrome, Edge, Safari). The page connects to `desec.io` on port 443 only.
@@ -49,8 +49,8 @@ A local copy is also the safest choice: see [Security](#security).
 
 ## Using it
 
-1. **Admin token**: paste its secret and connect. The page checks it can manage tokens, and lists your tokens and domains.
-2. **Token**: open one from the list, which shows when each was last used and warns about expired ones and ones that can manage tokens. Or type a name for a **new token**. A new token is created only when you apply.
+1. **Admin token** (👑 *Current Manager Token*): paste its secret and connect. The page checks it can manage tokens, and lists your tokens and domains.
+2. **Token** (🗃️ *Token List*): open one from the list. 👑 marks tokens that can manage tokens, 🔑 regular ones; the list also shows when each was last used, and flags expired ones. Or type a name for a **➕ New token** (above the list): it's created only when you apply. **🗑️ Delete** (on the right of each row) deletes a token in deSEC after asking; whatever uses it stops working. Deleting the admin token you connected with stops the page too.
 3. **What it may write**: a table of exactly the rules that will be on the token, most specific first, with the default rule ("everything else") as the last row. What the table shows is what gets applied.
    - Each row has an allow/deny switch and **Remove**. A rule the token has now, if you remove it, stays visible but struck out, with **Keep** to undo.
    - Rules the token doesn't have yet are marked *new*; changed ones *changed*.
@@ -59,23 +59,26 @@ A local copy is also the safest choice: see [Security](#security).
      - **dynDNS**: tick the names whose address the token may update (their `A` and `AAAA` records).
      - **Custom rule**: any domain, name and type, allow or deny. `*` means any, `@` the domain itself. A deny rule carves an exception out of a wider allow: allow `example.com/*/*` but deny `example.com/@/NS`.
      - **Whole domain**: every record of a domain. That's full control over the zone (website, mail, verification records), meant for tools like Terraform or external-dns, so it needs an extra tick to confirm.
-4. **Token settings**:
+4. **Token settings**, in deSEC's order. The top shows the token's name (its id as a tooltip), when it was created and last used, and whether it's valid (✅) or expired (❌).
+   - The flags, as switches and named as in deSEC: ➕ Can create domains, 🪄 Auto policy (needs the default rule to deny), 🗑️ Can delete domains, 🛠️ Can manage tokens. For an existing token, every setting starts as it is now, so applying changes only what you change. *Can manage tokens* gets a warning, in the page and in the review, because rules don't restrict a token that has it.
    - **Usable from**: IP addresses or networks, one per line; empty means anywhere. This is the second lock: a stolen secret is useless from anywhere else.
    - **Expires** (deSEC's *max age*): never, after a number of days plus a time, or on a date. A date becomes the time from the token's creation to that date (from now, for a new token). The line below shows the value sent to deSEC and the date it means.
    - **Expires when unused for**: never, or a number of days plus a time. It counts from the token's last use, so there's no date option.
-   - The flags, named as in deSEC: Can create domains, Can delete domains, Auto policy (needs the default rule to deny), Can manage tokens. For an existing token, every setting starts as it is now, so applying changes only what you change. *Can manage tokens* gets a warning, in the page and in the review, because rules don't restrict a token that has it.
 5. **Apply**: *Review changes* lists every change first, then *Apply these changes* makes them.
    - A **new token's secret** appears once, in a yellow box with a Copy button. Put it in your password manager, or where the token is used, then click *I've saved it*. Until then the box stays, and leaving the page asks first.
    - If applying fails after the new token was created, the box still shows its secret. If it fails before the token had its default rule, the token is deleted again: without that rule it could write everything.
 6. **Test with the token's own secret**: proof instead of trust. For every rule, and a random name in every domain, it tries a harmless test record and expects exactly what deSEC's matching says. Records that should be writable are created and deleted again; the others must be refused. Records that already exist are never touched. For a token just created, the secret is filled in for you. The test can write harmless values for `TXT`, `A` and `AAAA`; rules for other types are set, but not tested.
 
-When you're done, **Delete the admin token** (at the end of the page) if it was only for this.
+When you're done, **🔥 Delete the admin token** (next to *⛓️‍💥 Disconnect*, in the bar at the top) if it was only for this.
 
 ### Layout and session
 
+- The title bar and a breadcrumb stay at the top: 👑 the manager token and its domains › 🗃️ Token List › 🔑 the open token (🎂 created, ⌚ last used). Click *Token List* to go back; the browser's (or mouse's) back button does the same, and forward reopens the token.
+- The breadcrumb bar also holds the manager token: its secret field until you connect, then *Disconnect* and *Delete the admin token* on the right. Hovering 👑 shows which secret is connected.
 - On screens 1200 px or wider, the token settings and the *Activity* list sit in a column on the right. Otherwise the settings are above Apply, and the activity at the bottom.
 - *Activity* lists every request the page sends to deSEC, with its answer. Secrets never appear in it.
-- Like deSEC's own web interface, the page has a **session timer** (top right). After 15 minutes without activity it forgets the secrets: it reloads the page and says why. *Stay* restarts the timer. It pauses while something runs, and while a new token's secret is on screen.
+- Light or dark follows your system; the 🌓 button forces one or the other until the page is reloaded (nothing is stored).
+- Like deSEC's own web interface, the page has a **session timer** (in the title bar). After 15 minutes without activity it forgets the secrets: it reloads the page and says why. *Stay* restarts the timer. It pauses while something runs, and while a new token's secret is on screen.
 
 ## Rate limits
 
