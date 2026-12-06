@@ -1,0 +1,27 @@
+# Runs on every pull request and on main: the same checks as
+# .github/scripts/check.sh on your machine. Branch protection requires the
+# "check" job to pass before a pull request can merge.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # ubuntu-latest already has shellcheck, jq, curl, python3, setsid and Node.
+      - run: .github/scripts/check.sh

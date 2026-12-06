@@ -46,14 +46,14 @@ None are required. Optional arguments:
 ## Usage (on the Proxmox host shell)
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/pve-shell/v0.1.0/tools/pve-shell/pve-shell.sh)"
 ```
 
 With arguments (the word `pve-shell` after the script is a placeholder for `$0`, then come the real arguments):
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)" pve-shell install --cts all
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/main/tools/pve-shell/pve-shell.sh)" pve-shell uninstall --cts all
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/pve-shell/v0.1.0/tools/pve-shell/pve-shell.sh)" pve-shell install --cts all
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/abafdez/homelab-scripts/refs/tags/pve-shell/v0.1.0/tools/pve-shell/pve-shell.sh)" pve-shell uninstall --cts all
 ```
 
 To
