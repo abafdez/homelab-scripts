@@ -22,7 +22,7 @@
     Closing or reloading the tab forgets them.
   - Everything that comes from the API is inserted as text, never as HTML.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-du4tNnLONZp8I/Pww0flLLzEDTEuyLkIEMqqDNTQDJA='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jKB8o3dJtoiTBjY1oVnUTwJ4zLJxcKhdrNM4z8XJ1AI='; style-src 'unsafe-inline'; connect-src https://desec.io http://127.0.0.1:* http://localhost:*; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%98%82%EF%B8%8F%3C/text%3E%3C/svg%3E">
 <title>deSEC TM</title>
@@ -1174,9 +1174,10 @@ const Core = (() => {
   // Settings: filled once per token, read when reviewing.
   function renderSettings() {
     const t = S.tok;
-    $("s-head").replaceChildren(t ? h("span", { class: "tip", title: `id ${t.id}` }, "🔑 ", t.name || "(no name)") : `🔑 ${S.name}`,
-      !t ? null : t.is_valid === false ? h("span", { class: "state bad", title: "expired: max age or unused period passed; fixing the expiry revives it" }, "❌ invalid")
-                                       : h("span", { class: "state good" }, "✅ valid"));
+    // (replaceChildren would print a null as "null": only nodes and text here)
+    $("s-head").replaceChildren(t ? h("span", { class: "tip", title: `id ${t.id}` }, "🔑 ", t.name || "(no name)") : `🔑 ${S.name || "(no name)"}`,
+      ...(!t ? [] : [t.is_valid === false ? h("span", { class: "state bad", title: "expired: max age or unused period passed; fixing the expiry revives it" }, "❌ invalid")
+                                       : h("span", { class: "state good" }, "✅ valid")]));
     $("s-meta").replaceChildren(...(t ? [
       h("span", { title: `created ${t.created ?? "?"}` }, `🎂 created ${when(t.created)}`),
       h("span", { title: `last used ${t.last_used ?? "never"}` }, `⌚ last used ${when(t.last_used)}`),
